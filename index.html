@@ -1,0 +1,1628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2f7fd6">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Spacing Quiz">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<title>Soccer spacing quiz</title>
+<meta name="description" content="A picture quiz that teaches young soccer players (about age 8) spacing and playing their position.">
+<!--
+=====================================================================
+SOCCER SPACING QUIZ: AUTHORING GUIDE (read this before extending)
+=====================================================================
+WHAT IT IS
+  A one-file, self-contained picture quiz for young soccer players
+  (target age ~8, U8–U10). Each question shows one or two drawn soccer
+  fields and 2–3 multiple-choice answers, then a kid-friendly
+  explanation.
+
+APP FILES (installable web app, hosted on GitHub Pages)
+  index.html            this file: the whole quiz
+  manifest.webmanifest  app name, colors, icons (lets phones install it)
+  sw.js                 service worker: caches files so it works offline
+  icons/                app icons (regenerate with tools/make_icons.py)
+  When you change ANY file, bump CACHE_VERSION in sw.js so installed
+  copies pick up the new version on their next visit.
+
+WHERE THINGS LIVE
+  1. #quiz-meta  (JSON): title, version, audience, conventions, changelog.
+  2. #quiz-data  (JSON): the questions. THIS IS THE ONLY PART YOU
+     NORMALLY EDIT. Add, remove or reorder questions here.
+  3. <script> at the bottom: the renderer. It reads the two JSON blocks;
+     it should not need changes to add questions.
+
+FIELD CONVENTIONS (keep these consistent across every question)
+  - Coordinate system: each field is 200 wide × 130 tall.
+    x = 0 is the LEFT goal line, x = 200 the RIGHT goal line.
+    y = 0 is the TOP sideline, y = 130 the BOTTOM sideline.
+    Halfway line at x = 100, center circle at (100, 65).
+  - Blue ("us") ALWAYS attacks toward the RIGHT goal (x = 200).
+    So blue's own goal is on the LEFT, blue's LEFT side is the TOP
+    of the picture (small y) and blue's RIGHT side is the BOTTOM
+    (large y). Right back = bottom-left area, left back = top-left.
+  - Orange ("them") is the other team.
+  - Keep players at least ~16 units apart so circles don't overlap,
+    and keep everything inside x 10–190, y 10–120.
+
+PLAYER OBJECT TYPES  ({ "t": type, "x": n, "y": n, "l": "label" })
+  "us"    blue player.  Optional "l": 1 char (Y, 1, 2) or a position
+          code (RB, LB, CB, LM, RM, CM, ST, LW, RW, GK). 2-letter labels
+          draw a slightly bigger circle.
+  "them"  orange player. Same optional label.
+  "ball"  the ball. Place it ~7–8 units beside the player who has it.
+  "spot"  dashed amber circle marking a choice ("A", "B", "C").
+ARROWS  "arrows": [[x1, y1, x2, y2], ...] draws dashed movement arrows.
+
+QUESTION OBJECT
+  {
+    "id":       unique, stable slug (never reuse a retired id),
+    "topic":    one of meta.topics ids (used for the topic tag/filter),
+    "prompt":   the question, in plain words an 8-year-old can read,
+    "fields":   1 field = big picture; 2 fields = side-by-side
+                "Picture A / Picture B" comparison. Each field:
+                { "label": optional caption, "alt": screen-reader text
+                  describing the picture, "players": [...],
+                  "arrows": optional },
+    "options":  2–3 answer strings,
+    "answer":   index (0-based) of the correct option,
+    "explain":  1–3 short sentences: why the right answer is right AND
+                why the tempting wrong answer is wrong.
+    "keepOrder": optional true. Answers are SHUFFLED each round by
+                default; set this when order matters (Picture A/B,
+                Player 1/2/3, numbers, yes/no).
+  }
+
+ROUNDS
+  Each round picks meta.questionsPerRound (10) questions at random
+  from the topics the player selected (all of them if fewer than 10).
+  "Play again" draws a fresh random set. Aim for at least ~5
+  questions per topic so single-topic rounds stay varied.
+
+WRITING STYLE
+  Short sentences, everyday words, encouraging tone, no jargon beyond
+  position names. Don't make the correct answer always the longest
+  option. (Listing it first in the data is fine; order is shuffled.)
+
+AFTER EDITING
+  Bump meta.version, add a changelog line, and check the page in a
+  narrow (phone-width) window. The start screen lists topics
+  automatically from meta.topics + the questions that use them.
+=====================================================================
+-->
+<style>
+/*
+VOICE: friendly coach's clipboard, calm, big tap targets for small fingers
+IDEA: a practice-field whiteboard: green pitch, blue and orange magnets
+PICTURE: the drawn field itself, filling the width
+COLOUR and TYPE: pitch green, blue team, orange team; system sans
+LAYOUT: one centered column, 560px max, question then picture then answers
+*/
+:root{color-scheme:light dark;
+  --bg:light-dark(#fbfbf9,#161816);--ink:light-dark(#1f2420,#eef1ee);--soft:light-dark(#5c645e,#a9b2ab);
+  --line:light-dark(#dfe3dd,#2c312d);--card:light-dark(#ffffff,#1e221f);
+  --pitch:light-dark(#e6f2d9,#203a1a);--pitchline:light-dark(#a9cf7d,#4f7a35);
+  --us:light-dark(#2f7fd6,#5aa2ee);--us-ink:#ffffff;--them:light-dark(#e0703f,#ef8a5c);--them-ink:#ffffff;
+  --spot:light-dark(#b8740f,#f0b04a);--spot-bg:light-dark(#fbefd9,#3a2a0e);
+  --ok-bg:light-dark(#e3f3e2,#17321a);--ok:light-dark(#22662b,#8fd896);
+  --no-bg:light-dark(#fbf0d9,#3a2c10);--no:light-dark(#8a5a08,#f0c06a);
+  --accent:light-dark(#2f7fd6,#5aa2ee);--ball-stroke:light-dark(#3a3a36,#1a1a18)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 -apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+main{max-width:560px;margin:0 auto;padding:calc(24px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left))}
+#install-row{margin-top:14px}
+h1{font-size:28px;line-height:1.15;margin:0 0 6px;font-weight:700;text-wrap:balance}
+.sub{color:var(--soft);margin:0 0 18px;font-size:15px}
+.top{display:flex;justify-content:space-between;align-items:center;font-size:14px;color:var(--soft);margin-bottom:6px;gap:8px}
+.tag{font-size:13px;padding:2px 10px;border-radius:999px;border:1px solid var(--line);color:var(--soft);white-space:nowrap}
+.bar{height:6px;background:var(--line);border-radius:3px;margin-bottom:16px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:3px;transition:width .3s}
+.q{font-size:20px;font-weight:650;line-height:1.3;margin:0 0 12px;text-wrap:balance}
+.pics{display:grid;gap:10px;margin-bottom:14px}
+.pics.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cap{font-size:14px;color:var(--soft);margin-bottom:4px}
+svg.field{display:block;width:100%;height:auto}
+.opt{display:block;width:100%;text-align:left;font:inherit;font-size:17px;color:var(--ink);background:var(--card);border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;margin:0 0 10px;min-height:52px;cursor:pointer}
+.opt:hover{border-color:var(--soft)}
+.opt:focus-visible,.btn:focus-visible,.chip:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.opt.right{border:2.5px solid var(--ok);background:var(--ok-bg)}
+.opt.wrong{border:2.5px solid var(--no)}
+.fb{border-radius:12px;padding:12px 14px;margin:4px 0 14px;font-size:16px}
+.fb.ok{background:var(--ok-bg);color:var(--ok)}.fb.no{background:var(--no-bg);color:var(--no)}
+.btn{font:inherit;font-weight:600;font-size:17px;background:var(--accent);color:#fff;border:0;border-radius:12px;padding:12px 20px;min-height:48px;cursor:pointer}
+.btn.ghost{background:transparent;color:var(--accent);border:1.5px solid var(--accent)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;color:var(--soft);margin-top:22px;padding-top:14px;border-top:1px solid var(--line)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.dot{width:13px;height:13px;border-radius:50%;display:inline-block}
+.note{font-size:14px;color:var(--soft);margin:8px 0 0}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 18px}
+.chip{font:inherit;font-size:15px;padding:8px 14px;min-height:44px;border-radius:999px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.chip[aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.big{font-size:44px;font-weight:700;margin:4px 0}
+.hidden{display:none}
+@media (prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <section id="start">
+    <h1>Soccer spacing quiz</h1>
+    <p class="sub" id="start-sub">Picture questions about spreading out and playing your position.</p>
+    <p style="margin:0 0 4px;font-weight:600">Pick topics</p>
+    <div class="chips" id="chips" role="group" aria-label="Topics"></div>
+    <div class="row"><button class="btn" id="go">Start the quiz</button><span class="note" id="count"></span></div>
+    <div class="row hidden" id="install-row"><button class="btn ghost" id="install">Install app</button></div>
+    <p class="note hidden" id="ios-hint">To install on iPhone or iPad: tap the Share button, then "Add to Home Screen".</p>
+  </section>
+
+  <section id="play" class="hidden" aria-live="polite">
+    <div class="top"><span id="step"></span><span class="tag" id="topic"></span><span id="score"></span></div>
+    <div class="bar"><i id="bar"></i></div>
+    <p class="q" id="prompt"></p>
+    <div class="pics" id="pics"></div>
+    <div id="opts"></div>
+    <div id="fb"></div>
+    <button class="btn hidden" id="next">Next question</button>
+  </section>
+
+  <section id="end" class="hidden">
+    <h1>All done!</h1>
+    <p class="big" id="final"></p>
+    <p id="msg" style="margin:0 0 16px"></p>
+    <div class="pics" id="endpic"></div>
+    <div class="row"><button class="btn" id="again">Play again</button><button class="btn ghost" id="home">Choose topics</button></div>
+  </section>
+
+  <div class="legend" aria-hidden="true">
+    <span><i class="dot" style="background:var(--us)"></i>Our team</span>
+    <span><i class="dot" style="background:var(--them)"></i>Other team</span>
+    <span><i class="dot" style="background:#fff;border:2px solid var(--ball-stroke)"></i>Ball</span>
+    <span><i class="dot" style="background:var(--spot-bg);border:2px dashed var(--spot)"></i>A spot to choose</span>
+  </div>
+  <p class="note">Blue always attacks toward the goal on the right.</p>
+</main>
+
+<script type="application/json" id="quiz-meta">
+{
+  "title": "Soccer spacing quiz",
+  "version": "1.3.0",
+  "created": "2026-11-28",
+  "questionsPerRound": 10,
+  "shuffleOptions": "Answer order is shuffled each time unless a question sets \"keepOrder\": true",
+  "audience": "Young soccer players, about age 8 (U8–U10), playing with a parent or coach",
+  "format": "Multiple choice with drawn field diagrams; one or two fields per question",
+  "conventions": {
+    "fieldSize": "200 x 130 units; x=0 left goal line, y=0 top sideline",
+    "attackDirection": "Blue (us) always attacks toward the right goal; blue's right side is the bottom of the picture",
+    "teams": { "us": "blue", "them": "orange" },
+    "playerTypes": ["us", "them", "ball", "spot"],
+    "positionCodes": ["GK", "LB", "CB", "RB", "LM", "CM", "RM", "LW", "RW", "ST"]
+  },
+  "topics": [
+    { "id": "spread",   "name": "Spreading out" },
+    { "id": "passing",  "name": "Finding the open player" },
+    { "id": "shape",    "name": "Triangles and shape" },
+    { "id": "defense",  "name": "Spacing on defense" },
+    { "id": "position", "name": "Playing your position" },
+    { "id": "restarts", "name": "Kickoffs, throw-ins and goal kicks" },
+    { "id": "awareness", "name": "Looking around and talking" }
+  ],
+  "ideasForLater": [
+    "More goalkeeper questions (angles, distribution)",
+    "Offside basics for older players",
+    "Switching the ball to the far side",
+    "Formation-specific versions (e.g. 7v7 2-3-1, 9v9 3-2-3)",
+    "Animated movement questions using arrows"
+  ],
+  "changelog": [
+    "1.0.0 (2026-11-28): First saved version, 15 questions across 5 topics.",
+    "1.1.0 (2026-11-28): Added 14 questions (29 total). Each round now picks 10 at random from the chosen topics, and answer order is shuffled unless keepOrder is set.",
+    "1.2.0 (2026-11-29): Added 71 questions (100 total) and two new topics: restarts and awareness.",
+    "1.3.0 (2026-12-05): Standalone installable web app on GitHub Pages: manifest, offline service worker, icons, install button."
+  ]
+}
+</script>
+
+<script type="application/json" id="quiz-data">
+[
+  {
+    "id": "bunched-vs-spread",
+    "topic": "spread",
+    "prompt": "Which blue team is spread out better?",
+    "fields": [
+      { "label": "Picture A", "alt": "Blue players all bunched around the ball",
+        "players": [{"t":"us","x":92,"y":58},{"t":"us","x":104,"y":72},{"t":"us","x":96,"y":76},{"t":"us","x":108,"y":56},{"t":"ball","x":100,"y":66},{"t":"them","x":116,"y":64},{"t":"them","x":84,"y":68}] },
+      { "label": "Picture B", "alt": "Blue players spread out across the field",
+        "players": [{"t":"us","x":40,"y":28},{"t":"us","x":98,"y":65},{"t":"us","x":40,"y":104},{"t":"us","x":160,"y":65},{"t":"ball","x":104,"y":66},{"t":"them","x":118,"y":52},{"t":"them","x":82,"y":80}] }
+    ],
+    "options": ["Picture A", "Picture B"],
+    "answer": 1,
+    "keepOrder": true,
+    "explain": "In Picture B the players are spread out, so the player with the ball has lots of teammates to pass to. In Picture A they are all in one clump, and two defenders can guard everybody."
+  },
+  {
+    "id": "open-teammate",
+    "topic": "passing",
+    "prompt": "The blue player with the ball wants to pass. Who is the best teammate to pass to?",
+    "fields": [
+      { "alt": "Teammate 1 has a defender in the way, teammate 2 is open, teammate 3 is being guarded closely",
+        "players": [{"t":"us","x":55,"y":65},{"t":"ball","x":63,"y":65},{"t":"us","x":140,"y":65,"l":"1"},{"t":"them","x":100,"y":65},{"t":"us","x":140,"y":22,"l":"2"},{"t":"us","x":58,"y":112,"l":"3"},{"t":"them","x":68,"y":106}] }
+    ],
+    "options": ["Player 1", "Player 2", "Player 3"],
+    "answer": 1,
+    "keepOrder": true,
+    "explain": "Player 2 is open, with no defender between them and the ball. Player 1 has a defender right in the passing lane, and player 3 has a defender standing right next to them."
+  },
+  {
+    "id": "make-a-triangle",
+    "topic": "shape",
+    "prompt": "Two blue players are passing. Where should a third teammate stand to make a triangle?",
+    "fields": [
+      { "alt": "Two blue players with three possible spots: A up high, B in between them, C right next to the ball",
+        "players": [{"t":"us","x":65,"y":95},{"t":"ball","x":73,"y":95},{"t":"us","x":135,"y":95},{"t":"spot","x":100,"y":38,"l":"A"},{"t":"spot","x":100,"y":95,"l":"B"},{"t":"spot","x":72,"y":115,"l":"C"}] }
+    ],
+    "options": ["Spot A", "Spot B", "Spot C"],
+    "answer": 0,
+    "explain": "Spot A makes a big triangle, so the player with the ball has two different ways to pass. Spot B is in a straight line, where one defender can block it, and spot C is too close to the ball."
+  },
+  {
+    "id": "leave-the-clump",
+    "topic": "spread",
+    "prompt": "Everyone ran to the ball. You are the blue player marked Y. What should you do?",
+    "fields": [
+      { "alt": "A big clump of players around the ball, including you",
+        "players": [{"t":"us","x":92,"y":60},{"t":"us","x":106,"y":58},{"t":"us","x":98,"y":80,"l":"Y"},{"t":"ball","x":100,"y":64},{"t":"them","x":112,"y":68},{"t":"them","x":88,"y":70},{"t":"them","x":104,"y":50}] }
+    ],
+    "options": ["Run into the clump to get the ball", "Move out to open space and call for a pass", "Stop and wait for the ball to come out"],
+    "answer": 1,
+    "explain": "Moving to open space gives your team someone to pass to. When the ball pops out of the clump, you are ready, and no one is guarding you."
+  },
+  {
+    "id": "one-defender-two-players",
+    "topic": "spread",
+    "prompt": "These two blue players are standing close together. How many defenders does it take to guard them both?",
+    "fields": [
+      { "alt": "Two blue players side by side with one defender in front of them",
+        "players": [{"t":"us","x":96,"y":58},{"t":"us","x":110,"y":60},{"t":"them","x":103,"y":76}] }
+    ],
+    "options": ["1 defender", "2 defenders", "3 defenders"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "Just one. When teammates stand close, one defender can guard both of them. If they spread apart, the other team needs a defender for each player."
+  },
+  {
+    "id": "winger-width",
+    "topic": "shape",
+    "prompt": "Blue is attacking toward the goal on the right. Where should a winger stand?",
+    "fields": [
+      { "alt": "Blue player with the ball in the middle, spot A out wide near the sideline, spot B behind the ball, spot C right beside the ball",
+        "players": [{"t":"us","x":100,"y":65},{"t":"ball","x":108,"y":65},{"t":"them","x":125,"y":60},{"t":"them","x":125,"y":74},{"t":"spot","x":130,"y":12,"l":"A"},{"t":"spot","x":76,"y":65,"l":"B"},{"t":"spot","x":110,"y":84,"l":"C"}] }
+    ],
+    "options": ["Spot A, out wide by the sideline", "Spot B, right behind the ball", "Spot C, right next to the ball"],
+    "answer": 0,
+    "explain": "Spot A uses the whole width of the field. Defenders have to stretch out to cover it, which opens up gaps in the middle. Spots B and C are crowded in with everyone else."
+  },
+  {
+    "id": "support-angle",
+    "topic": "passing",
+    "prompt": "Your blue teammate is trapped by two defenders. Where should you go to help?",
+    "fields": [
+      { "alt": "Blue player trapped by two defenders, spot A back and to the side, spot B behind a defender, spot C squeezed right next to the player",
+        "players": [{"t":"us","x":120,"y":40},{"t":"ball","x":128,"y":43},{"t":"them","x":138,"y":34},{"t":"them","x":132,"y":54},{"t":"spot","x":95,"y":62,"l":"A"},{"t":"spot","x":150,"y":62,"l":"B"},{"t":"spot","x":122,"y":24,"l":"C"}] }
+    ],
+    "options": ["Spot A, back and to the side", "Spot B, behind a defender", "Spot C, right up next to them"],
+    "answer": 0,
+    "explain": "At spot A, your teammate can see you and pass back to you safely, away from the defenders. At spot B a defender blocks the pass, and at spot C you just bring another defender into the crowd."
+  },
+  {
+    "id": "flat-line",
+    "topic": "shape",
+    "prompt": "All four blue players are standing in one straight line across the field. Is that good spacing?",
+    "fields": [
+      { "alt": "Four blue players in a flat line across the middle of the field",
+        "players": [{"t":"us","x":100,"y":18},{"t":"us","x":100,"y":50},{"t":"us","x":100,"y":80},{"t":"us","x":100,"y":112},{"t":"ball","x":108,"y":51},{"t":"them","x":125,"y":40},{"t":"them","x":125,"y":90}] }
+    ],
+    "options": ["Yes, a straight line is perfect", "No, some players should be further forward and some further back"],
+    "answer": 1,
+    "keepOrder": true,
+    "explain": "A flat line has no one ahead to pass forward to, and no one behind as backup. Mixing it up, with some players up and some back, makes triangles and gives more passing choices."
+  },
+  {
+    "id": "defend-spread",
+    "topic": "defense",
+    "prompt": "The other team has the ball. What should the blue team do?",
+    "fields": [
+      { "alt": "Orange has the ball, blue players are spread out between the ball and the blue goal on the left",
+        "players": [{"t":"them","x":120,"y":65},{"t":"ball","x":112,"y":65},{"t":"them","x":140,"y":25},{"t":"them","x":140,"y":105},{"t":"us","x":100,"y":65},{"t":"us","x":80,"y":30},{"t":"us","x":80,"y":100},{"t":"us","x":50,"y":65}] }
+    ],
+    "options": ["Everyone chases the ball", "One player goes to the ball while the others guard the space and players nearby", "Everyone runs back and stands in the goal"],
+    "answer": 1,
+    "explain": "If everyone chases the ball, the other team passes around the clump to an open player. Staying spread out on defense covers the passing lanes, too."
+  },
+  {
+    "id": "check-shoulder",
+    "topic": "passing",
+    "prompt": "A pass is coming to you, the blue player marked Y. What should you do before it gets there?",
+    "fields": [
+      { "alt": "The ball is being passed to you, with a defender just behind you and an open teammate up ahead",
+        "players": [{"t":"us","x":60,"y":65},{"t":"ball","x":80,"y":65},{"t":"us","x":120,"y":65,"l":"Y"},{"t":"them","x":140,"y":72},{"t":"us","x":150,"y":22},{"t":"them","x":110,"y":100}] }
+    ],
+    "options": ["Look over your shoulder to see where the space and defenders are", "Keep your eyes only on the ball", "Turn around and run away from the ball"],
+    "answer": 0,
+    "explain": "A quick look over your shoulder shows you where the defender is and where the open space is, so you already know your next move when the ball arrives."
+  },
+  {
+    "id": "right-back-stays",
+    "topic": "position",
+    "prompt": "You are the right back (RB). The ball is way over on the left side. Where should you be?",
+    "fields": [
+      { "alt": "The ball is on the left side near the top. RB is on the right side near the bottom. Spot A is on the right side moved slightly toward the middle, spot B is over by the ball, spot C is far up the field",
+        "players": [{"t":"us","x":45,"y":100,"l":"RB"},{"t":"us","x":45,"y":30,"l":"LB"},{"t":"us","x":75,"y":22},{"t":"ball","x":83,"y":22},{"t":"them","x":92,"y":30},{"t":"them","x":110,"y":100},{"t":"spot","x":55,"y":82,"l":"A"},{"t":"spot","x":60,"y":45,"l":"B"},{"t":"spot","x":150,"y":100,"l":"C"}] }
+    ],
+    "options": ["Spot A, on my side but a little toward the middle", "Spot B, over by the ball to help", "Spot C, way up the field"],
+    "answer": 0,
+    "explain": "Stay on your side, just shifted a little toward the middle. Your left back and teammates over there have the ball covered. If you run across, the whole right side is empty, and one long pass from the other team gets right behind you."
+  },
+  {
+    "id": "positions-vs-swarm",
+    "topic": "position",
+    "prompt": "Which blue team is playing their positions?",
+    "fields": [
+      { "label": "Picture A", "alt": "Blue players each in their own area of the field",
+        "players": [{"t":"us","x":40,"y":30,"l":"LB"},{"t":"us","x":40,"y":100,"l":"RB"},{"t":"us","x":95,"y":25,"l":"LM"},{"t":"us","x":95,"y":105,"l":"RM"},{"t":"us","x":130,"y":62,"l":"ST"},{"t":"ball","x":110,"y":27}] },
+      { "label": "Picture B", "alt": "All blue players crowded on the side of the field where the ball is",
+        "players": [{"t":"us","x":70,"y":20,"l":"LB"},{"t":"us","x":85,"y":42,"l":"RB"},{"t":"us","x":102,"y":18,"l":"LM"},{"t":"us","x":117,"y":40,"l":"RM"},{"t":"us","x":134,"y":22,"l":"ST"},{"t":"ball","x":95,"y":31}] }
+    ],
+    "options": ["Picture A", "Picture B"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "In Picture A, every player is in their own area, so the whole field is covered and there are passes in every direction. In Picture B the whole team ran to the ball, leaving the entire bottom half empty."
+  },
+  {
+    "id": "empty-space-owner",
+    "topic": "position",
+    "prompt": "The left midfielder ran across to the right side. Now the other team is dribbling into the empty space. Whose space was that?",
+    "fields": [
+      { "alt": "An orange player dribbles down the empty top side of the field while LM is crowded on the bottom side with RM",
+        "players": [{"t":"them","x":115,"y":28},{"t":"ball","x":107,"y":30},{"t":"us","x":88,"y":98,"l":"LM"},{"t":"us","x":108,"y":110,"l":"RM"},{"t":"us","x":70,"y":88},{"t":"them","x":125,"y":96}],
+        "arrows": [[100,30,62,30]] }
+    ],
+    "options": ["The left midfielder (LM)", "The right back", "The goalie"],
+    "answer": 0,
+    "explain": "That space belonged to the left midfielder. When you leave your area, it does not disappear. It becomes free space for the other team to use."
+  },
+  {
+    "id": "striker-stays-up",
+    "topic": "position",
+    "prompt": "The ball is down by our own goal. You are the striker (ST). Where should you be?",
+    "fields": [
+      { "alt": "The ball is near the blue goal on the left. Spot A is near the halfway line, spot B is right in our own goal area, spot C is way up by the other team's goal",
+        "players": [{"t":"us","x":28,"y":58},{"t":"ball","x":36,"y":60},{"t":"them","x":46,"y":70},{"t":"us","x":50,"y":28},{"t":"us","x":50,"y":100},{"t":"spot","x":100,"y":65,"l":"A"},{"t":"spot","x":20,"y":90,"l":"B"},{"t":"spot","x":178,"y":65,"l":"C"}] }
+    ],
+    "options": ["Spot A, near the middle, ready for a pass", "Spot B, back helping in our goal", "Spot C, all the way up by their goal"],
+    "answer": 0,
+    "explain": "When your team wins the ball, they need someone up the field to pass to. At spot A you are close enough to help and far enough forward to start an attack. If the striker runs all the way back, there is nobody to pass to."
+  },
+  {
+    "id": "when-to-leave",
+    "topic": "position",
+    "prompt": "When is it OK to leave your position?",
+    "fields": [
+      { "alt": "A blue team with every player in their own position",
+        "players": [{"t":"us","x":40,"y":30,"l":"LB"},{"t":"us","x":40,"y":100,"l":"RB"},{"t":"us","x":95,"y":25,"l":"LM"},{"t":"us","x":95,"y":105,"l":"RM"},{"t":"us","x":85,"y":65,"l":"CM"},{"t":"us","x":140,"y":62,"l":"ST"},{"t":"ball","x":98,"y":69}] }
+    ],
+    "options": ["Any time the ball is far away and I am bored", "When a teammate nearby needs quick help, and then I go right back", "Never, not even one step"],
+    "answer": 1,
+    "explain": "You can step out to help a teammate close by, like covering for them or giving them a short pass, but then you hurry back to your spot. Your position is like a home base: you can leave for a moment, but you always come back."
+  },
+  {
+    "id": "goal-side",
+    "topic": "defense",
+    "prompt": "You are guarding the orange player marked X. Where should you stand?",
+    "fields": [
+      { "alt": "Orange player X in the middle of the field. Spot A is between X and the blue goal on the left, spot B is on the far side of X, spot C is far away near the bottom sideline",
+        "players": [{"t":"them","x":95,"y":60,"l":"X"},{"t":"them","x":150,"y":30},{"t":"ball","x":142,"y":32},{"t":"spot","x":72,"y":62,"l":"A"},{"t":"spot","x":118,"y":60,"l":"B"},{"t":"spot","x":95,"y":112,"l":"C"}] }
+    ],
+    "options": ["Spot A, between X and our goal", "Spot B, on the other side of X", "Spot C, far away where it's quiet"],
+    "answer": 0,
+    "explain": "Spot A is called being goal side. You are between the player and your goal, so if they get the ball you are already in the way. From spot B, X can get the ball and run straight at our goal."
+  },
+  {
+    "id": "double-chase",
+    "topic": "defense",
+    "prompt": "Two blue players both ran at the orange player with the ball. What went wrong?",
+    "fields": [
+      { "alt": "Two blue players closing in on the orange player with the ball, while another orange player stands wide open near the top",
+        "players": [{"t":"them","x":115,"y":65},{"t":"ball","x":107,"y":66},{"t":"us","x":90,"y":56},{"t":"us","x":90,"y":78},{"t":"them","x":70,"y":22},{"t":"us","x":40,"y":100}],
+        "arrows": [[72,48,82,53],[72,88,82,82]] }
+    ],
+    "options": ["Both went to the ball, so an orange player is left wide open", "The blue players ran too slowly", "Nothing went wrong, that's perfect defense"],
+    "answer": 0,
+    "explain": "Only one player needs to go to the ball. When two go, someone on the other team is left unguarded, and one easy pass gets them past both of you."
+  },
+  {
+    "id": "lost-the-ball",
+    "topic": "defense",
+    "prompt": "Your team just lost the ball near the other team's goal. What should you do?",
+    "fields": [
+      { "alt": "An orange player has just won the ball. Blue players are far up the field with arrows showing them hurrying back toward their own half",
+        "players": [{"t":"them","x":140,"y":65},{"t":"ball","x":132,"y":66},{"t":"us","x":155,"y":40},{"t":"us","x":160,"y":90},{"t":"us","x":120,"y":105},{"t":"them","x":100,"y":30}],
+        "arrows": [[150,40,118,40],[155,90,123,90],[115,105,85,105]] }
+    ],
+    "options": ["Hurry back into your position", "Stop and say it wasn't your fault", "Walk back slowly to rest"],
+    "answer": 0,
+    "explain": "The fastest way to stop the other team is to get back into your spots right away. The first few seconds after losing the ball matter the most."
+  },
+  {
+    "id": "pick-up-open-player",
+    "topic": "defense",
+    "prompt": "The orange team is attacking. You are the blue player marked Y. Which orange player should you guard?",
+    "fields": [
+      { "alt": "Orange player with the ball is guarded by a blue player. Orange player 1 is guarded by another blue player. Orange player 2 is near you with nobody guarding them",
+        "players": [{"t":"them","x":110,"y":30},{"t":"ball","x":102,"y":32},{"t":"us","x":92,"y":40},{"t":"them","x":95,"y":70,"l":"1"},{"t":"us","x":80,"y":72},{"t":"them","x":80,"y":108,"l":"2"},{"t":"us","x":55,"y":95,"l":"Y"}] }
+    ],
+    "options": ["Orange player 1", "Orange player 2", "The player with the ball"],
+    "answer": 1,
+    "keepOrder": true,
+    "explain": "Orange player 2 is the only one nobody is guarding, and they are close to you. The player with the ball and player 1 already have a blue player on them."
+  },
+  {
+    "id": "too-far-apart",
+    "topic": "spread",
+    "prompt": "Can teammates be too spread out?",
+    "fields": [
+      { "alt": "A blue player with the ball in the top left corner and the only teammate all the way in the bottom right corner",
+        "players": [{"t":"us","x":30,"y":22},{"t":"ball","x":38,"y":24},{"t":"them","x":60,"y":40},{"t":"us","x":178,"y":112},{"t":"them","x":110,"y":75}] }
+    ],
+    "options": ["Yes, if they are so far that a pass can't reach them", "No, farther away is always better"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "Good spacing means far enough that one defender can't guard two of you, but close enough for a pass you can actually kick. Think: spread out, but stay in passing range."
+  },
+  {
+    "id": "throw-in-spacing",
+    "topic": "spread",
+    "prompt": "Blue has a throw-in at the top sideline. Which team is spaced better for the throw?",
+    "fields": [
+      { "label": "Picture A", "alt": "Three blue teammates crowded right next to the thrower at the sideline",
+        "players": [{"t":"us","x":100,"y":10},{"t":"ball","x":108,"y":9},{"t":"us","x":90,"y":26},{"t":"us","x":110,"y":28},{"t":"us","x":100,"y":42},{"t":"them","x":96,"y":56},{"t":"them","x":118,"y":46}] },
+      { "label": "Picture B", "alt": "Three blue teammates at different distances: one short down the line, one further away, one checking toward the middle",
+        "players": [{"t":"us","x":100,"y":10},{"t":"ball","x":108,"y":9},{"t":"us","x":72,"y":24},{"t":"us","x":135,"y":22},{"t":"us","x":104,"y":62},{"t":"them","x":96,"y":80},{"t":"them","x":140,"y":44}] }
+    ],
+    "options": ["Picture A", "Picture B"],
+    "answer": 1,
+    "keepOrder": true,
+    "explain": "In Picture B the thrower has three different choices: short, long and into the middle. In Picture A everyone is squished together, so the defenders can guard them all at once."
+  },
+  {
+    "id": "move-out-of-shadow",
+    "topic": "passing",
+    "prompt": "Your teammate wants to pass to you (Y), but a defender is right in the way. What should you do?",
+    "fields": [
+      { "alt": "Blue player with the ball on the left, a defender in the middle, and you directly behind the defender. An arrow shows you stepping up and to the side",
+        "players": [{"t":"us","x":50,"y":65},{"t":"ball","x":58,"y":66},{"t":"them","x":92,"y":65},{"t":"us","x":132,"y":65,"l":"Y"}],
+        "arrows": [[132,56,132,32]] }
+    ],
+    "options": ["Move a few steps sideways so the defender isn't between you", "Stand still and wave your arms", "Run closer to the defender"],
+    "answer": 0,
+    "explain": "If a defender is in a straight line between you and the ball, the pass will get blocked. A few steps to the side opens a clear passing lane."
+  },
+  {
+    "id": "pass-back-is-ok",
+    "topic": "passing",
+    "prompt": "You have the ball. Player 1 is up ahead but covered by two defenders. Player 2 is behind you and wide open. What's the best pass?",
+    "fields": [
+      { "alt": "You have the ball in the middle. Player 1 ahead is surrounded by two defenders. Player 2 is behind you near the top with nobody close",
+        "players": [{"t":"us","x":110,"y":70},{"t":"ball","x":118,"y":70},{"t":"us","x":165,"y":70,"l":"1"},{"t":"them","x":152,"y":58},{"t":"them","x":152,"y":84},{"t":"us","x":65,"y":35,"l":"2"},{"t":"them","x":128,"y":100}] }
+    ],
+    "options": ["Pass back to player 2", "Pass forward to player 1 anyway", "Kick it out of bounds"],
+    "answer": 0,
+    "explain": "A pass backward to an open teammate keeps the ball for your team. Passing into two defenders will probably lose it. Passing back isn't giving up, it's resetting the attack."
+  },
+  {
+    "id": "pass-and-move",
+    "topic": "passing",
+    "prompt": "You (Y) just passed the ball to a teammate. What should you do next?",
+    "fields": [
+      { "alt": "You have just passed. The ball is rolling to a teammate on the right. An arrow shows you moving forward into open space",
+        "players": [{"t":"us","x":70,"y":90,"l":"Y"},{"t":"ball","x":105,"y":90},{"t":"us","x":135,"y":90},{"t":"them","x":120,"y":60},{"t":"them","x":150,"y":110}],
+        "arrows": [[76,80,100,50]] }
+    ],
+    "options": ["Move into new open space so you can get it back", "Stand still and watch", "Run right next to your teammate"],
+    "answer": 0,
+    "explain": "Pass and move! After you pass, find new open space. Your teammate now has another option to pass to, and the defenders have to chase you again."
+  },
+  {
+    "id": "more-triangles",
+    "topic": "shape",
+    "prompt": "Which blue team makes more triangles?",
+    "fields": [
+      { "label": "Picture A", "alt": "Blue players in a zigzag pattern, with some up, some back, and some in between",
+        "players": [{"t":"us","x":40,"y":38},{"t":"us","x":40,"y":92},{"t":"us","x":80,"y":65},{"t":"ball","x":88,"y":66},{"t":"us","x":122,"y":35},{"t":"us","x":122,"y":95},{"t":"us","x":162,"y":65}] },
+      { "label": "Picture B", "alt": "Blue players in two straight lines, one behind the other",
+        "players": [{"t":"us","x":60,"y":28},{"t":"us","x":60,"y":65},{"t":"ball","x":68,"y":66},{"t":"us","x":60,"y":102},{"t":"us","x":135,"y":28},{"t":"us","x":135,"y":65},{"t":"us","x":135,"y":102}] }
+    ],
+    "options": ["Picture A", "Picture B"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "In Picture A the zigzag makes triangles everywhere, so every player has passes at different angles. Straight lines like Picture B are easy for defenders to block."
+  },
+  {
+    "id": "stretch-long",
+    "topic": "shape",
+    "prompt": "Blue has the ball near the middle. Where should the striker (ST) be?",
+    "fields": [
+      { "alt": "Blue player with the ball near midfield. Spot A is up high near the other team's defenders, spot B right next to the ball, spot C behind the ball",
+        "players": [{"t":"us","x":95,"y":65},{"t":"ball","x":103,"y":66},{"t":"them","x":130,"y":45},{"t":"them","x":130,"y":88},{"t":"spot","x":160,"y":65,"l":"A"},{"t":"spot","x":110,"y":82,"l":"B"},{"t":"spot","x":70,"y":65,"l":"C"}] }
+    ],
+    "options": ["Spot A, up high by their defenders", "Spot B, right next to the ball", "Spot C, behind the ball"],
+    "answer": 0,
+    "explain": "A striker up high stretches the field long. The other team's defenders have to stay back to watch you, which leaves more room in the middle for your teammates."
+  },
+  {
+    "id": "left-back-far-side",
+    "topic": "position",
+    "prompt": "You are the left back (LB). Blue is attacking down the right side. Where should you be?",
+    "fields": [
+      { "alt": "Blue is attacking down the bottom (right) side. LB is on the top (left) side. Spot A is on the left side a bit up and in, spot B is over in the bottom corner by the ball, spot C is in our goal",
+        "players": [{"t":"us","x":45,"y":30,"l":"LB"},{"t":"us","x":140,"y":105},{"t":"ball","x":148,"y":106},{"t":"them","x":158,"y":92},{"t":"us","x":45,"y":100,"l":"RB"},{"t":"them","x":110,"y":40},{"t":"spot","x":72,"y":44,"l":"A"},{"t":"spot","x":170,"y":118,"l":"B"},{"t":"spot","x":14,"y":65,"l":"C"}] }
+    ],
+    "options": ["Spot A, on my side, a bit up and toward the middle", "Spot B, over in the corner by the ball", "Spot C, back in our goal"],
+    "answer": 0,
+    "explain": "Stay on your side, but step up and in a little to stay connected with your team. If you run to the ball, the whole left side is empty when the other team wins it back."
+  },
+  {
+    "id": "goalie-far-ball",
+    "topic": "position",
+    "prompt": "The ball is way down at the other end. Where should our goalkeeper (GK) be?",
+    "fields": [
+      { "alt": "The ball is near the other team's goal on the right. The blue goalkeeper is near the blue goal on the left",
+        "players": [{"t":"us","x":24,"y":65,"l":"GK"},{"t":"us","x":60,"y":40},{"t":"us","x":60,"y":92},{"t":"us","x":160,"y":55},{"t":"ball","x":168,"y":57},{"t":"them","x":178,"y":70}] }
+    ],
+    "options": ["A few steps out from the goal, watching and ready", "Sitting down on the goal line", "Up at the other end helping score"],
+    "answer": 0,
+    "explain": "Even when the ball is far away, the goalie stays near the goal, a few steps out and ready. The other team can win the ball and kick it long at any moment."
+  },
+  {
+    "id": "why-positions",
+    "topic": "position",
+    "prompt": "Why does every player on a team have a position?",
+    "fields": [
+      { "alt": "A blue team with every player in their own position: LB, RB, LM, CM, RM and ST",
+        "players": [{"t":"us","x":40,"y":30,"l":"LB"},{"t":"us","x":40,"y":100,"l":"RB"},{"t":"us","x":95,"y":25,"l":"LM"},{"t":"us","x":95,"y":105,"l":"RM"},{"t":"us","x":85,"y":65,"l":"CM"},{"t":"us","x":140,"y":62,"l":"ST"},{"t":"ball","x":98,"y":69}] }
+    ],
+    "options": ["So the whole field is covered and everyone knows where to be", "So some players never have to run", "So the coach can call out cool names"],
+    "answer": 0,
+    "explain": "Positions spread the team across the whole field like puzzle pieces. When everyone fills their spot, there is always someone to pass to and someone to defend every area."
+  },
+  {
+    "id": "use-the-width",
+    "topic": "spread",
+    "prompt": "Which picture uses the whole width of the field?",
+    "fields": [
+      { "label": "Picture A", "alt": "Two blue wingers standing close to the middle player",
+        "players": [{"t":"us","x":95,"y":65},{"t":"ball","x":103,"y":66},{"t":"us","x":120,"y":46},{"t":"us","x":120,"y":86},{"t":"them","x":140,"y":65}] },
+      { "label": "Picture B", "alt": "Two blue wingers standing out by the sidelines",
+        "players": [{"t":"us","x":95,"y":65},{"t":"ball","x":103,"y":66},{"t":"us","x":130,"y":14},{"t":"us","x":130,"y":116},{"t":"them","x":140,"y":65}] }
+    ],
+    "options": ["Picture A", "Picture B"],
+    "answer": 1,
+    "keepOrder": true,
+    "explain": "In Picture B the wingers are out by the sidelines, so the defense has to spread out to cover them. That opens space in the middle. In Picture A one defender is close to everyone."
+  },
+  {
+    "id": "passing-distance",
+    "topic": "spread",
+    "prompt": "How far should you be from your closest teammate?",
+    "fields": [
+      { "alt": "Two blue players about ten big steps apart, with one defender in between and off to the side",
+        "players": [{"t":"us","x":70,"y":65},{"t":"ball","x":78,"y":66},{"t":"us","x":130,"y":65},{"t":"them","x":100,"y":38}] }
+    ],
+    "options": ["About a good pass away, like 10 big steps", "Close enough to hold hands", "As far as the other end of the field"],
+    "answer": 0,
+    "explain": "About a pass away is just right. Close enough for a good pass, but far enough that one defender can't guard you both."
+  },
+  {
+    "id": "dont-crowd-dribbler",
+    "topic": "spread",
+    "prompt": "Your teammate is dribbling. What happens if you (Y) run right next to them?",
+    "fields": [
+      { "alt": "A blue player dribbling, with you running right beside them and two defenders nearby",
+        "players": [{"t":"us","x":100,"y":62},{"t":"ball","x":108,"y":63},{"t":"us","x":100,"y":82,"l":"Y"},{"t":"them","x":122,"y":56},{"t":"them","x":122,"y":90}] }
+    ],
+    "options": ["You bring your defender along and make it more crowded", "It becomes easier for them to dribble", "The defenders go away"],
+    "answer": 0,
+    "explain": "When you crowd the dribbler, your defender follows you and now there are even more defenders near the ball. Give them room and get open a pass away."
+  },
+  {
+    "id": "empty-area",
+    "topic": "spread",
+    "prompt": "Look at the field. Which area has no blue players at all?",
+    "fields": [
+      { "alt": "Blue players are all in the middle and on the bottom side. The whole top side is empty",
+        "players": [{"t":"us","x":95,"y":65},{"t":"ball","x":103,"y":66},{"t":"us","x":80,"y":95},{"t":"us","x":120,"y":100},{"t":"us","x":60,"y":70},{"t":"them","x":120,"y":75},{"t":"them","x":140,"y":50}] }
+    ],
+    "options": ["The top side", "The bottom side", "The middle"],
+    "answer": 0,
+    "explain": "The whole top side is empty! Someone should move up there so the team has a pass to that side too."
+  },
+  {
+    "id": "spread-after-winning",
+    "topic": "spread",
+    "prompt": "Blue just won the ball back. What should the players without the ball do?",
+    "fields": [
+      { "alt": "Blue has just won the ball in the middle. Arrows show the other blue players spreading out wide and long",
+        "players": [{"t":"us","x":90,"y":65},{"t":"ball","x":98,"y":66},{"t":"them","x":116,"y":54},{"t":"them","x":116,"y":80},{"t":"us","x":70,"y":42},{"t":"us","x":70,"y":90},{"t":"us","x":120,"y":30}],
+        "arrows": [[66,36,52,18],[66,96,52,114],[126,26,150,18]] }
+    ],
+    "options": ["Spread out quickly to give passing choices", "All run to the player with the ball", "Stand still and clap"],
+    "answer": 0,
+    "explain": "As soon as your team gets the ball, spread out fast. The quicker you make the field big, the more passing choices your teammate has."
+  },
+  {
+    "id": "two-v-one-shape",
+    "topic": "spread",
+    "prompt": "Two blue players are attacking one defender. Which picture shows the better way to stand?",
+    "fields": [
+      { "label": "Picture A", "alt": "Two blue players spread apart, one on each side of the defender",
+        "players": [{"t":"us","x":80,"y":38},{"t":"ball","x":88,"y":39},{"t":"us","x":80,"y":96},{"t":"them","x":122,"y":67}] },
+      { "label": "Picture B", "alt": "Two blue players in a line, one right behind the other, straight at the defender",
+        "players": [{"t":"us","x":80,"y":62},{"t":"ball","x":88,"y":63},{"t":"us","x":58,"y":62},{"t":"them","x":122,"y":62}] }
+    ],
+    "options": ["Picture A", "Picture B"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "In Picture A the defender can't guard both players. If they go to the ball, it gets passed to the other player. In Picture B one defender can block them both."
+  },
+  {
+    "id": "make-it-big",
+    "topic": "spread",
+    "prompt": "The coach yells \"Make the field big!\" What does that mean?",
+    "fields": [
+      { "alt": "A blue team spread out wide and long across the field",
+        "players": [{"t":"us","x":40,"y":30},{"t":"us","x":40,"y":100},{"t":"us","x":100,"y":15},{"t":"us","x":100,"y":115},{"t":"us","x":85,"y":65},{"t":"ball","x":93,"y":66},{"t":"us","x":160,"y":65}] }
+    ],
+    "options": ["Spread out wide and long when we have the ball", "Run laps around the outside of the field", "Kick the ball as high as you can"],
+    "answer": 0,
+    "explain": "Making the field big means spreading out to the sides and up and down the field. A big field is hard for the other team to defend."
+  },
+  {
+    "id": "fill-the-gap",
+    "topic": "spread",
+    "prompt": "There's a giant empty gap between our defenders and our attackers. Who should move into it?",
+    "fields": [
+      { "alt": "Blue defenders on the left, blue forwards far up on the right, and a big empty space in the middle",
+        "players": [{"t":"us","x":40,"y":30,"l":"LB"},{"t":"ball","x":54,"y":32},{"t":"us","x":40,"y":100,"l":"RB"},{"t":"us","x":155,"y":40},{"t":"us","x":155,"y":92},{"t":"them","x":110,"y":50},{"t":"them","x":115,"y":85}] }
+    ],
+    "options": ["A midfielder", "The goalie", "Nobody, gaps are good"],
+    "answer": 0,
+    "explain": "A midfielder should fill that gap. Without someone in the middle, the defenders have nobody close to pass to."
+  },
+  {
+    "id": "check-before-moving",
+    "topic": "spread",
+    "prompt": "Before you move to a spot, what's a good question to ask yourself?",
+    "fields": [
+      { "alt": "You are standing very close to a teammate who has the ball",
+        "players": [{"t":"us","x":100,"y":72,"l":"Y"},{"t":"us","x":115,"y":58},{"t":"ball","x":123,"y":59},{"t":"them","x":135,"y":78}] }
+    ],
+    "options": ["Is a teammate already close to me?", "Where is the snack table?", "Can I get to the ball before everyone else?"],
+    "answer": 0,
+    "explain": "If a teammate is already close, move to a different space. Each player in their own space is the secret to good spacing."
+  },
+  {
+    "id": "pass-into-space",
+    "topic": "passing",
+    "prompt": "Your teammate is sprinting toward empty space. Where should you pass?",
+    "fields": [
+      { "alt": "You have the ball near the bottom. A teammate is running forward along the top toward empty space",
+        "players": [{"t":"us","x":60,"y":95},{"t":"ball","x":68,"y":96},{"t":"us","x":105,"y":40},{"t":"them","x":100,"y":72}],
+        "arrows": [[112,40,150,40]] }
+    ],
+    "options": ["Into the space ahead of them", "Behind them", "Straight at the defender"],
+    "answer": 0,
+    "explain": "Pass to where your teammate is going, not where they are now. Then they can run onto it without slowing down."
+  },
+  {
+    "id": "open-your-body",
+    "topic": "passing",
+    "prompt": "A pass is coming to you (Y). How should you stand to get it?",
+    "fields": [
+      { "alt": "The ball is coming to you from the left. Open space and a teammate are on the right",
+        "players": [{"t":"us","x":55,"y":65},{"t":"ball","x":80,"y":66},{"t":"us","x":110,"y":65,"l":"Y"},{"t":"us","x":155,"y":30},{"t":"them","x":130,"y":95}] }
+    ],
+    "options": ["Sideways, so you can see the ball and the field", "With your back to the whole field", "Facing the sideline only"],
+    "answer": 0,
+    "explain": "Standing sideways, or open, lets you see the ball coming and the space ahead. Then you can turn and play forward with your first touch."
+  },
+  {
+    "id": "short-safe-pass",
+    "topic": "passing",
+    "prompt": "Two teammates are open. Player 1 is close. Player 2 is far away with defenders near the path. Which pass is safer?",
+    "fields": [
+      { "alt": "Player 1 is close and open. Player 2 is far away, and two defenders are near the path to them",
+        "players": [{"t":"us","x":60,"y":65},{"t":"ball","x":68,"y":66},{"t":"us","x":95,"y":40,"l":"1"},{"t":"us","x":168,"y":92,"l":"2"},{"t":"them","x":118,"y":82},{"t":"them","x":140,"y":98}] }
+    ],
+    "options": ["Player 1, close by", "Player 2, far away"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "The short pass to player 1 is safer. A long pass near defenders is easier to steal. Short and simple keeps the ball for your team."
+  },
+  {
+    "id": "give-and-go",
+    "topic": "passing",
+    "prompt": "You (Y) pass to a teammate, sprint past the defender, and get the ball back. What is this called?",
+    "fields": [
+      { "alt": "You pass to a teammate, run past the defender, and the teammate passes it back into the space behind",
+        "players": [{"t":"us","x":60,"y":88,"l":"Y"},{"t":"them","x":96,"y":88},{"t":"us","x":100,"y":45},{"t":"ball","x":92,"y":47}],
+        "arrows": [[66,82,88,52],[68,98,140,98]] }
+    ],
+    "options": ["A give-and-go (a one-two)", "A throw-in", "A goal kick"],
+    "answer": 0,
+    "explain": "That's a give-and-go! You pass, run into space past the defender, and your teammate passes it right back to you."
+  },
+  {
+    "id": "pass-weight",
+    "topic": "passing",
+    "prompt": "Your teammate is about 10 steps away. How hard should you pass?",
+    "fields": [
+      { "alt": "Two blue players about ten steps apart with no defender in the way",
+        "players": [{"t":"us","x":70,"y":65},{"t":"ball","x":78,"y":66},{"t":"us","x":125,"y":65},{"t":"them","x":100,"y":105}] }
+    ],
+    "options": ["Firm enough to get there, soft enough to control", "As hard as you possibly can", "So soft it stops halfway"],
+    "answer": 0,
+    "explain": "A good pass is firm enough to reach your teammate quickly but not so hard they can't stop it. Practice makes the right speed feel easy."
+  },
+  {
+    "id": "switch-sides",
+    "topic": "passing",
+    "prompt": "The top side is crowded with orange players. Where should the ball go?",
+    "fields": [
+      { "alt": "Blue has the ball on the crowded top side. One blue teammate is wide open on the bottom side",
+        "players": [{"t":"us","x":100,"y":25},{"t":"ball","x":108,"y":26},{"t":"them","x":122,"y":18},{"t":"them","x":118,"y":40},{"t":"them","x":92,"y":42},{"t":"us","x":78,"y":40},{"t":"us","x":112,"y":108}] }
+    ],
+    "options": ["Switch it to the open teammate on the bottom side", "Keep dribbling into the crowd", "Kick it out of bounds"],
+    "answer": 0,
+    "explain": "When one side is crowded, the other side is usually open. Switching the ball moves it away from the defenders."
+  },
+  {
+    "id": "pass-away-from-defender",
+    "topic": "passing",
+    "prompt": "Your teammate has a defender on their top side. Where should your pass go?",
+    "fields": [
+      { "alt": "Your teammate has a defender just above them. Spot A is on the side away from the defender, spot B is on the defender's side",
+        "players": [{"t":"us","x":60,"y":65},{"t":"ball","x":68,"y":66},{"t":"us","x":130,"y":65},{"t":"them","x":125,"y":47},{"t":"spot","x":135,"y":83,"l":"A"},{"t":"spot","x":142,"y":42,"l":"B"}] }
+    ],
+    "options": ["Spot A, away from the defender", "Spot B, on the defender's side"],
+    "answer": 0,
+    "explain": "Pass to the side away from the defender. Your teammate's body protects the ball, and the defender can't reach it."
+  },
+  {
+    "id": "pass-to-open-player",
+    "topic": "passing",
+    "prompt": "You have the ball. A teammate is wide open with nobody near them. What should you do?",
+    "fields": [
+      { "alt": "You have the ball with two defenders close. A teammate is wide open near the top",
+        "players": [{"t":"us","x":70,"y":65},{"t":"ball","x":78,"y":66},{"t":"them","x":100,"y":54},{"t":"them","x":100,"y":82},{"t":"us","x":130,"y":20}] }
+    ],
+    "options": ["Pass to the open teammate", "Try to dribble past both defenders first", "Wait until a defender comes"],
+    "answer": 0,
+    "explain": "The ball moves faster than any player can run. If a teammate is wide open, a pass is usually the best choice."
+  },
+  {
+    "id": "meet-the-pass",
+    "topic": "passing",
+    "prompt": "A pass is coming to you (Y) and a defender is behind you. Should you wait or move toward the ball?",
+    "fields": [
+      { "alt": "A pass is rolling toward you. A defender is right behind you. An arrow shows you stepping toward the ball",
+        "players": [{"t":"us","x":50,"y":65},{"t":"ball","x":78,"y":66},{"t":"us","x":125,"y":65,"l":"Y"},{"t":"them","x":142,"y":65}],
+        "arrows": [[116,65,98,65]] }
+    ],
+    "options": ["Move toward it so the defender can't step in front", "Wait for it to come to you", "Run away from it"],
+    "answer": 0,
+    "explain": "Step toward the pass! If you wait, the defender can jump in front and steal it."
+  },
+  {
+    "id": "keep-it-simple",
+    "topic": "passing",
+    "prompt": "You get the ball near our goal and a defender is rushing at you. What's usually best?",
+    "fields": [
+      { "alt": "You have the ball near our goal with a defender rushing at you. A teammate is open off to the side",
+        "players": [{"t":"us","x":40,"y":65},{"t":"ball","x":48,"y":66},{"t":"them","x":68,"y":62},{"t":"us","x":45,"y":105},{"t":"them","x":90,"y":40}],
+        "arrows": [[82,58,70,60]] }
+    ],
+    "options": ["A simple pass to the nearest open teammate", "A fancy trick in front of our goal", "Kick it straight up in the air"],
+    "answer": 0,
+    "explain": "Near your own goal, keep it simple. A quick, safe pass to an open teammate is much better than a risky trick."
+  },
+  {
+    "id": "diamond-shape",
+    "topic": "shape",
+    "prompt": "Four blue players make a diamond shape. Why is that good?",
+    "fields": [
+      { "alt": "Four blue players in a diamond: one back, one top, one bottom, one forward",
+        "players": [{"t":"us","x":60,"y":65},{"t":"ball","x":68,"y":66},{"t":"us","x":100,"y":30},{"t":"us","x":100,"y":100},{"t":"us","x":140,"y":65},{"t":"them","x":115,"y":52},{"t":"them","x":90,"y":82}] }
+    ],
+    "options": ["The ball has passes forward, back and to each side", "It just looks nice", "One defender can guard everyone"],
+    "answer": 0,
+    "explain": "A diamond gives passes in every direction: forward, back, left and right. It's like having lots of triangles stuck together."
+  },
+  {
+    "id": "cover-behind",
+    "topic": "shape",
+    "prompt": "When our team attacks, should someone stay behind the ball?",
+    "fields": [
+      { "alt": "Blue is attacking on the right with one blue player staying behind the ball",
+        "players": [{"t":"us","x":130,"y":60},{"t":"ball","x":138,"y":61},{"t":"us","x":160,"y":30},{"t":"us","x":160,"y":95},{"t":"us","x":95,"y":62},{"t":"them","x":150,"y":72}] }
+    ],
+    "options": ["Yes, so there's a safe pass back", "No, everyone should be ahead of the ball"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "A player behind the ball is your safety valve. If the way forward is blocked, there's always a safe pass back."
+  },
+  {
+    "id": "new-triangle",
+    "topic": "shape",
+    "prompt": "The ball gets passed to a new player. What should happen to the triangle?",
+    "fields": [
+      { "alt": "The ball has moved to a new blue player. Arrows show teammates moving to make a new triangle around them",
+        "players": [{"t":"us","x":130,"y":90},{"t":"ball","x":138,"y":91},{"t":"us","x":70,"y":90},{"t":"us","x":100,"y":40}],
+        "arrows": [[106,36,140,36],[76,96,100,112]] }
+    ],
+    "options": ["Teammates move to make a new triangle around the ball", "The triangle breaks forever", "Everyone stands still"],
+    "answer": 0,
+    "explain": "Triangles move with the ball. Every time the ball moves, teammates shift to make a new triangle so there are always two passing options."
+  },
+  {
+    "id": "wide-and-long",
+    "topic": "shape",
+    "prompt": "A good attacking shape has players...",
+    "fields": [
+      { "alt": "A blue team with players wide on both sides, one far forward and one behind the ball",
+        "players": [{"t":"us","x":90,"y":65},{"t":"ball","x":98,"y":66},{"t":"us","x":130,"y":14},{"t":"us","x":130,"y":116},{"t":"us","x":170,"y":65},{"t":"us","x":50,"y":65}] }
+    ],
+    "options": ["Out wide, and also up front and in back", "All in a straight line", "All bunched in the middle"],
+    "answer": 0,
+    "explain": "Width plus length is a great shape: players wide on both sides, someone up front, and someone back for support."
+  },
+  {
+    "id": "accordion",
+    "topic": "shape",
+    "prompt": "When we have the ball, the team spreads out. When the other team has the ball, the team gets...",
+    "fields": [
+      { "alt": "Orange has the ball and the blue team is closer together, but each player is still in their area",
+        "players": [{"t":"them","x":130,"y":65},{"t":"ball","x":122,"y":66},{"t":"us","x":95,"y":50},{"t":"us","x":95,"y":82},{"t":"us","x":70,"y":35},{"t":"us","x":70,"y":96},{"t":"us","x":55,"y":65}] }
+    ],
+    "options": ["Smaller and closer together", "Even more spread out", "It stays exactly the same"],
+    "answer": 0,
+    "explain": "Think of an accordion! Spread out big when we have the ball, and squeeze in closer together when we're defending, so there are fewer gaps."
+  },
+  {
+    "id": "diagonal-option",
+    "topic": "shape",
+    "prompt": "Which spot gives the player with the ball a pass at an angle?",
+    "fields": [
+      { "alt": "Blue player with the ball and a defender ahead. Spot A is straight behind the defender, spot B is up and to the side, spot C is right next to the ball",
+        "players": [{"t":"us","x":60,"y":65},{"t":"ball","x":68,"y":66},{"t":"them","x":100,"y":65},{"t":"spot","x":140,"y":65,"l":"A"},{"t":"spot","x":128,"y":28,"l":"B"},{"t":"spot","x":62,"y":86,"l":"C"}] }
+    ],
+    "options": ["Spot A, behind the defender", "Spot B, up and to the side", "Spot C, right next to the ball"],
+    "answer": 1,
+    "explain": "Spot B is at an angle, so the defender can't block it. Spot A is hiding behind the defender, and spot C is too close to help."
+  },
+  {
+    "id": "support-at-angles",
+    "topic": "shape",
+    "prompt": "Where should two helpers stand to make a triangle with the player who has the ball?",
+    "fields": [
+      { "label": "Picture A", "alt": "Picture A: two helpers on each side of the ball and a little ahead. Picture B: both helpers in a line directly behind the ball",
+        "players": [{"t":"us","x":80,"y":65},{"t":"ball","x":88,"y":66},{"t":"us","x":120,"y":30},{"t":"us","x":120,"y":100},{"t":"them","x":140,"y":65}] },
+      { "label": "Picture B", "alt": "Both helpers standing in a line directly behind the ball",
+        "players": [{"t":"us","x":110,"y":65},{"t":"ball","x":118,"y":66},{"t":"us","x":85,"y":65},{"t":"us","x":60,"y":65},{"t":"them","x":140,"y":65}] }
+    ],
+    "options": ["Picture A", "Picture B"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "Picture A makes a triangle with passes to both sides. In Picture B everyone is in a straight line, and one defender can block it all."
+  },
+  {
+    "id": "big-vs-tiny-triangle",
+    "topic": "shape",
+    "prompt": "Which triangle is better for passing?",
+    "fields": [
+      { "label": "Picture A", "alt": "A tiny triangle with three blue players squished together",
+        "players": [{"t":"us","x":92,"y":58},{"t":"ball","x":100,"y":59},{"t":"us","x":112,"y":58},{"t":"us","x":102,"y":76},{"t":"them","x":122,"y":74}] },
+      { "label": "Picture B", "alt": "A big triangle with three blue players spread apart",
+        "players": [{"t":"us","x":70,"y":92},{"t":"ball","x":78,"y":93},{"t":"us","x":132,"y":92},{"t":"us","x":100,"y":35},{"t":"them","x":105,"y":70}] }
+    ],
+    "options": ["Picture A", "Picture B"],
+    "answer": 1,
+    "keepOrder": true,
+    "explain": "Picture B's big triangle gives more room for passes and makes defenders run more. A tiny triangle is easy for one defender to bother."
+  },
+  {
+    "id": "dont-all-go-forward",
+    "topic": "shape",
+    "prompt": "Blue is attacking. Should every blue player run up into the other team's half?",
+    "fields": [
+      { "alt": "Blue is attacking in the other team's half, with two blue defenders staying back near midfield",
+        "players": [{"t":"us","x":150,"y":60},{"t":"ball","x":158,"y":61},{"t":"us","x":165,"y":25},{"t":"us","x":165,"y":100},{"t":"us","x":80,"y":35},{"t":"us","x":80,"y":95},{"t":"them","x":170,"y":70},{"t":"them","x":120,"y":65}] }
+    ],
+    "options": ["No, a couple of players stay back in case we lose the ball", "Yes, everybody goes forward"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "Keeping a couple of players back means if the other team steals the ball, they can't just run straight to our goal."
+  },
+  {
+    "id": "compact-defense",
+    "topic": "defense",
+    "prompt": "The other team has the ball. How should our team stand?",
+    "fields": [
+      { "alt": "Orange has the ball. Blue players are close enough to help each other, each still in their own area",
+        "players": [{"t":"them","x":130,"y":65},{"t":"ball","x":122,"y":66},{"t":"us","x":98,"y":50},{"t":"us","x":98,"y":82},{"t":"us","x":70,"y":35},{"t":"us","x":70,"y":96},{"t":"us","x":55,"y":65}] }
+    ],
+    "options": ["Closer together than when attacking, but still in our areas", "Super wide, all by the sidelines", "All standing on our own goal line"],
+    "answer": 0,
+    "explain": "On defense, squeeze in so the gaps between you are small, but still cover your own area. Small gaps are hard to pass through."
+  },
+  {
+    "id": "dont-dive-in",
+    "topic": "defense",
+    "prompt": "An orange player is dribbling at you (Y). Should you lunge for the ball?",
+    "fields": [
+      { "alt": "An orange player dribbles toward you. You are between them and our goal",
+        "players": [{"t":"them","x":130,"y":65},{"t":"ball","x":122,"y":66},{"t":"us","x":80,"y":65,"l":"Y"},{"t":"them","x":150,"y":25}] }
+    ],
+    "options": ["No, stay on your feet, stay in front, and wait for a chance", "Yes, dive in right away", "Turn around and run away"],
+    "answer": 0,
+    "explain": "If you lunge and miss, they're past you. Stay on your feet, stay in front, and take the ball when they make a mistake."
+  },
+  {
+    "id": "push-to-sideline",
+    "topic": "defense",
+    "prompt": "You're guarding a dribbler. Which way should you try to push them?",
+    "fields": [
+      { "alt": "An orange player dribbling in the middle. Spot A is toward the sideline, spot B is toward the middle of the field, spot C is toward our goal",
+        "players": [{"t":"them","x":110,"y":75},{"t":"ball","x":102,"y":76},{"t":"us","x":85,"y":72,"l":"Y"},{"t":"spot","x":100,"y":112,"l":"A"},{"t":"spot","x":80,"y":45,"l":"B"},{"t":"spot","x":30,"y":72,"l":"C"}] }
+    ],
+    "options": ["Toward the sideline (spot A)", "Toward the middle (spot B)", "Toward our goal (spot C)"],
+    "answer": 0,
+    "explain": "Push dribblers toward the sideline. The sideline is like an extra defender, and it keeps them far from our goal."
+  },
+  {
+    "id": "cover-your-teammate",
+    "topic": "defense",
+    "prompt": "Your teammate went to the ball. Where should you go?",
+    "fields": [
+      { "alt": "Your teammate is pressuring the orange player with the ball. Spot A is behind and to the side of your teammate, spot B is right next to your teammate, spot C is far away",
+        "players": [{"t":"them","x":115,"y":65},{"t":"ball","x":107,"y":66},{"t":"us","x":90,"y":66},{"t":"spot","x":70,"y":86,"l":"A"},{"t":"spot","x":92,"y":48,"l":"B"},{"t":"spot","x":40,"y":115,"l":"C"}] }
+    ],
+    "options": ["Spot A, behind and to the side", "Spot B, right next to them", "Spot C, far away"],
+    "answer": 0,
+    "explain": "Spot A is called covering. If the dribbler gets past your teammate, you're right there to stop them. Spot B just makes two of you easy to beat at once."
+  },
+  {
+    "id": "danger-zone",
+    "topic": "defense",
+    "prompt": "When we're defending near our own goal, which area is the most dangerous?",
+    "fields": [
+      { "alt": "Our goal is on the left. Spot A is right in front of the goal, spot B is in the corner, spot C is by the sideline",
+        "players": [{"t":"spot","x":30,"y":65,"l":"A"},{"t":"spot","x":16,"y":116,"l":"B"},{"t":"spot","x":70,"y":118,"l":"C"},{"t":"them","x":70,"y":40},{"t":"ball","x":78,"y":41},{"t":"us","x":48,"y":50}] }
+    ],
+    "options": ["The middle, right in front of our goal", "The corner", "By the sideline"],
+    "answer": 0,
+    "explain": "The area right in front of our goal is where goals get scored. Defenders protect that space first."
+  },
+  {
+    "id": "watch-ball-and-player",
+    "topic": "defense",
+    "prompt": "The ball is on the other side. The orange player you're guarding (X) is sneaking behind you. What should you do?",
+    "fields": [
+      { "alt": "The ball is far away on the top side. The orange player you're guarding is sneaking behind you",
+        "players": [{"t":"them","x":140,"y":25},{"t":"ball","x":132,"y":26},{"t":"us","x":75,"y":90,"l":"Y"},{"t":"them","x":92,"y":100,"l":"X"}],
+        "arrows": [[82,106,58,110]] }
+    ],
+    "options": ["Watch the ball AND your player", "Only watch the ball", "Run over to the ball"],
+    "answer": 0,
+    "explain": "Good defenders keep checking both: where the ball is, and where their player is. Stand where you can see them both."
+  },
+  {
+    "id": "recover-to-goal",
+    "topic": "defense",
+    "prompt": "You lost the ball and you're running back. Which way should you run?",
+    "fields": [
+      { "alt": "Orange just won the ball. You are up the field. Spot A is toward our goal, spot B is straight at the ball, spot C is toward the sideline",
+        "players": [{"t":"them","x":110,"y":60},{"t":"ball","x":102,"y":61},{"t":"us","x":140,"y":70,"l":"Y"},{"t":"spot","x":55,"y":65,"l":"A"},{"t":"spot","x":115,"y":82,"l":"B"},{"t":"spot","x":150,"y":118,"l":"C"}] }
+    ],
+    "options": ["Toward our goal (spot A)", "Straight at the ball (spot B)", "Toward the sideline (spot C)"],
+    "answer": 0,
+    "explain": "Run back toward your own goal first. Getting between the ball and the goal is more important than chasing the ball from behind."
+  },
+  {
+    "id": "first-defender",
+    "topic": "defense",
+    "prompt": "An orange player just got the ball right near you. What should the closest blue player do?",
+    "fields": [
+      { "alt": "An orange player just got the ball. You are the closest blue player",
+        "players": [{"t":"them","x":110,"y":65},{"t":"ball","x":102,"y":66},{"t":"us","x":82,"y":72,"l":"Y"},{"t":"us","x":60,"y":30},{"t":"us","x":60,"y":100}] }
+    ],
+    "options": ["Go pressure them quickly", "Wait for someone else to go", "Run back to our goal"],
+    "answer": 0,
+    "explain": "The closest player goes right away. Quick pressure makes them hurry, and that's when mistakes happen."
+  },
+  {
+    "id": "two-v-one-defend",
+    "topic": "defense",
+    "prompt": "Two orange attackers are coming at you (Y) and you're alone. What should you do?",
+    "fields": [
+      { "alt": "Two orange attackers are coming at you. Blue teammates are running back to help",
+        "players": [{"t":"them","x":140,"y":40},{"t":"ball","x":132,"y":41},{"t":"them","x":140,"y":92},{"t":"us","x":85,"y":65,"l":"Y"},{"t":"us","x":165,"y":30},{"t":"us","x":165,"y":100}],
+        "arrows": [[158,30,128,30],[158,100,128,100]] }
+    ],
+    "options": ["Slow them down and wait for teammates to get back", "Charge at the one without the ball", "Give up and walk away"],
+    "answer": 0,
+    "explain": "When you're outnumbered, slow them down and stay between them and the goal. Every second you wait, your teammates get closer."
+  },
+  {
+    "id": "clear-it-wide",
+    "topic": "defense",
+    "prompt": "The ball is bouncing right in front of our goal and orange players are close. What's the safest play?",
+    "fields": [
+      { "alt": "The ball is loose in front of our goal with orange players close. You are right by it",
+        "players": [{"t":"us","x":30,"y":62,"l":"Y"},{"t":"ball","x":41,"y":64},{"t":"them","x":52,"y":58},{"t":"them","x":50,"y":80}] }
+    ],
+    "options": ["Kick it away toward the sideline", "Dribble across in front of our goal", "Pass it across the middle of our goal"],
+    "answer": 0,
+    "explain": "When it's crowded in front of our goal, get the ball out of danger toward the sideline. Never pass across the front of your own goal."
+  },
+  {
+    "id": "between-ball-and-goal",
+    "topic": "defense",
+    "prompt": "When the other team has the ball, where is the best place for our defenders?",
+    "fields": [
+      { "alt": "Orange has the ball in our half. Spot A is between the ball and our goal, spot B is behind the ball, spot C is in the other team's half",
+        "players": [{"t":"them","x":90,"y":60},{"t":"ball","x":82,"y":61},{"t":"spot","x":50,"y":62,"l":"A"},{"t":"spot","x":115,"y":62,"l":"B"},{"t":"spot","x":160,"y":62,"l":"C"}] }
+    ],
+    "options": ["Between the ball and our goal", "Behind the ball", "Over in the other team's half"],
+    "answer": 0,
+    "explain": "Defenders want to be between the ball and their goal. Then the attacker has to get past them to score."
+  },
+  {
+    "id": "rm-stays-wide",
+    "topic": "position",
+    "prompt": "You are the right midfielder (RM). Blue is attacking through the middle. Where should you be?",
+    "fields": [
+      { "alt": "Blue is attacking in the middle. Spot A is wide on the right (bottom) side, spot B is right next to the ball, spot C is over on the left (top) side",
+        "players": [{"t":"us","x":110,"y":60},{"t":"ball","x":118,"y":61},{"t":"them","x":135,"y":55},{"t":"us","x":80,"y":30},{"t":"spot","x":130,"y":112,"l":"A"},{"t":"spot","x":118,"y":80,"l":"B"},{"t":"spot","x":125,"y":18,"l":"C"}] }
+    ],
+    "options": ["Spot A, wide on my side", "Spot B, right next to the ball", "Spot C, over on the other side"],
+    "answer": 0,
+    "explain": "Your job is to keep the right side wide. That gives the middle player a pass out to you, and it pulls defenders away from the middle."
+  },
+  {
+    "id": "cb-stays-central",
+    "topic": "position",
+    "prompt": "You are the center back (CB). The ball is up on our left side. Where should you be?",
+    "fields": [
+      { "alt": "The ball is near the top (left) side. Spot A is in the middle shifted slightly toward the ball, spot B is over by the ball, spot C is up front",
+        "players": [{"t":"us","x":95,"y":20},{"t":"ball","x":103,"y":21},{"t":"them","x":115,"y":32},{"t":"us","x":45,"y":100,"l":"RB"},{"t":"spot","x":48,"y":55,"l":"A"},{"t":"spot","x":88,"y":38,"l":"B"},{"t":"spot","x":155,"y":65,"l":"C"}] }
+    ],
+    "options": ["Spot A, in the middle, shifted a little toward the ball", "Spot B, over by the ball", "Spot C, up front"],
+    "answer": 0,
+    "explain": "The center back protects the middle in front of our goal. You can slide a little toward the ball, but don't leave the middle empty."
+  },
+  {
+    "id": "lm-far-side",
+    "topic": "position",
+    "prompt": "You are the left midfielder (LM). The ball is on our right side. Where should you be?",
+    "fields": [
+      { "alt": "The ball is on the bottom (right) side. Spot A is on the top (left) side tucked in a little, spot B is over by the ball, spot C is back by our goal",
+        "players": [{"t":"us","x":110,"y":105},{"t":"ball","x":118,"y":106},{"t":"them","x":132,"y":96},{"t":"us","x":45,"y":100,"l":"RB"},{"t":"spot","x":95,"y":42,"l":"A"},{"t":"spot","x":100,"y":88,"l":"B"},{"t":"spot","x":20,"y":65,"l":"C"}] }
+    ],
+    "options": ["Spot A, on my side, tucked in a little", "Spot B, over by the ball", "Spot C, back by our goal"],
+    "answer": 0,
+    "explain": "Stay on your side but tuck in a bit. If the ball gets switched, you're ready on the far side with lots of space."
+  },
+  {
+    "id": "new-position",
+    "topic": "position",
+    "prompt": "Your coach moves you to a new position today. What should you do?",
+    "fields": [
+      { "alt": "A blue team with every player in their own position",
+        "players": [{"t":"us","x":40,"y":30,"l":"LB"},{"t":"us","x":40,"y":100,"l":"RB"},{"t":"us","x":95,"y":25,"l":"LM"},{"t":"us","x":95,"y":105,"l":"RM"},{"t":"us","x":85,"y":65,"l":"CM"},{"t":"us","x":140,"y":62,"l":"ST"},{"t":"ball","x":98,"y":69}] }
+    ],
+    "options": ["Learn where that position plays and stay in that area", "Keep playing your old spot", "Play wherever the ball is"],
+    "answer": 0,
+    "explain": "Every position has its own area. When you switch, ask your coach where your new area is and play there. Trying different spots makes you a better player!"
+  },
+  {
+    "id": "cover-for-teammate",
+    "topic": "position",
+    "prompt": "Your right back (RB) dribbled forward up the field. What should the right midfielder (RM) do?",
+    "fields": [
+      { "alt": "The right back has dribbled forward on the bottom side. The right midfielder is nearby and the right back's spot is empty",
+        "players": [{"t":"us","x":125,"y":105,"l":"RB"},{"t":"ball","x":137,"y":106},{"t":"us","x":100,"y":92,"l":"RM"},{"t":"them","x":150,"y":90},{"t":"spot","x":45,"y":100,"l":"A"}],
+        "arrows": [[92,96,58,100]] }
+    ],
+    "options": ["Drop back to cover the right back's empty spot", "Run forward too", "Go over to the left side"],
+    "answer": 0,
+    "explain": "When a teammate leaves their spot to attack, someone nearby covers it. That way our team is never missing a piece."
+  },
+  {
+    "id": "defenders-cross-halfway",
+    "topic": "position",
+    "prompt": "Can defenders ever go past the halfway line?",
+    "fields": [
+      { "alt": "Blue is attacking, and the defenders have moved up near the halfway line",
+        "players": [{"t":"us","x":150,"y":60},{"t":"ball","x":158,"y":61},{"t":"us","x":95,"y":30,"l":"LB"},{"t":"us","x":95,"y":100,"l":"RB"},{"t":"us","x":130,"y":25},{"t":"them","x":165,"y":75}] }
+    ],
+    "options": ["Yes, they move up when we attack, then hurry back", "Never, not even one step", "They should always stay up there"],
+    "answer": 0,
+    "explain": "Defenders can step up when the team attacks. It keeps the team connected. But when the ball is lost, they race back to their spots."
+  },
+  {
+    "id": "cm-connects",
+    "topic": "position",
+    "prompt": "What is the central midfielder's (CM) main job?",
+    "fields": [
+      { "alt": "A blue team with the CM in the middle connecting the defenders and the striker",
+        "players": [{"t":"us","x":40,"y":30,"l":"LB"},{"t":"us","x":40,"y":100,"l":"RB"},{"t":"us","x":95,"y":25,"l":"LM"},{"t":"us","x":95,"y":105,"l":"RM"},{"t":"us","x":85,"y":65,"l":"CM"},{"t":"us","x":140,"y":62,"l":"ST"},{"t":"ball","x":98,"y":69}] }
+    ],
+    "options": ["Connect the defenders and attackers through the middle", "Stay in our goal", "Only take throw-ins"],
+    "answer": 0,
+    "explain": "The central midfielder is like a bridge in the middle. They help on defense and pass the ball forward to the attackers."
+  },
+  {
+    "id": "lanes",
+    "topic": "position",
+    "prompt": "Think of the field like lanes in a pool. If you play on the right side, where do you mostly play?",
+    "fields": [
+      { "alt": "A blue team with players in three lanes: top (left), middle and bottom (right)",
+        "players": [{"t":"us","x":40,"y":30,"l":"LB"},{"t":"us","x":40,"y":100,"l":"RB"},{"t":"us","x":95,"y":25,"l":"LM"},{"t":"us","x":95,"y":105,"l":"RM"},{"t":"us","x":85,"y":65,"l":"CM"},{"t":"us","x":140,"y":62,"l":"ST"},{"t":"ball","x":98,"y":69}] }
+    ],
+    "options": ["In the right lane, running up and down it", "In every lane", "Only in the middle"],
+    "answer": 0,
+    "explain": "Like a swimmer in their lane, you mostly run up and down your own side. That keeps the whole width of the field covered."
+  },
+  {
+    "id": "striker-in-box",
+    "topic": "position",
+    "prompt": "You are the striker (ST). Our left midfielder has the ball up near the other team's goal. Where should you go?",
+    "fields": [
+      { "alt": "Our left midfielder has the ball high on the top side. Spot A is in front of the other team's goal, spot B is right next to the ball, spot C is back near our goal",
+        "players": [{"t":"us","x":150,"y":22,"l":"LM"},{"t":"ball","x":164,"y":24},{"t":"them","x":160,"y":45},{"t":"spot","x":165,"y":68,"l":"A"},{"t":"spot","x":132,"y":30,"l":"B"},{"t":"spot","x":30,"y":65,"l":"C"}] }
+    ],
+    "options": ["Spot A, in front of their goal", "Spot B, right next to the ball", "Spot C, back near our goal"],
+    "answer": 0,
+    "explain": "The striker gets in front of the goal, ready for a pass or a cross. That's where goals come from!"
+  },
+  {
+    "id": "goalie-comes-out",
+    "topic": "position",
+    "prompt": "An orange player is dribbling toward our goal. What should our goalkeeper (GK) do?",
+    "fields": [
+      { "alt": "An orange player dribbles toward our goal on the left. Our goalkeeper is on the goal line",
+        "players": [{"t":"us","x":18,"y":65,"l":"GK"},{"t":"them","x":68,"y":60},{"t":"ball","x":60,"y":61},{"t":"us","x":60,"y":100}],
+        "arrows": [[30,65,40,65]] }
+    ],
+    "options": ["Come out a few steps to make the goal look smaller", "Stay back on the goal line", "Run out to midfield"],
+    "answer": 0,
+    "explain": "Stepping out a few steps toward the ball cuts down the angle, so the goal looks smaller to the shooter. Don't come too far, though!"
+  },
+  {
+    "id": "kickoff-halves",
+    "topic": "restarts",
+    "prompt": "At kickoff, where does every player have to stand?",
+    "fields": [
+      { "alt": "Blue players on the left half, orange players on the right half, the ball on the center spot",
+        "players": [{"t":"us","x":88,"y":65},{"t":"ball","x":100,"y":65},{"t":"us","x":70,"y":30},{"t":"us","x":70,"y":100},{"t":"us","x":40,"y":65},{"t":"them","x":125,"y":50},{"t":"them","x":125,"y":82},{"t":"them","x":160,"y":65}] }
+    ],
+    "options": ["On their own team's half of the field", "Anywhere they want", "All inside the center circle"],
+    "answer": 0,
+    "explain": "At kickoff, everyone starts on their own half. Only the kicker's team can be in the center circle."
+  },
+  {
+    "id": "kickoff-spread",
+    "topic": "restarts",
+    "prompt": "At kickoff, should all our players crowd behind the ball?",
+    "fields": [
+      { "alt": "Blue players spread out in their positions for kickoff",
+        "players": [{"t":"us","x":88,"y":65},{"t":"ball","x":100,"y":65},{"t":"us","x":70,"y":25},{"t":"us","x":70,"y":105},{"t":"us","x":40,"y":40},{"t":"us","x":40,"y":92}] }
+    ],
+    "options": ["No, spread out in your positions", "Yes, everyone bunched behind the ball"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "Even at kickoff, spread out into your positions. That gives the kicker passes as soon as the game starts."
+  },
+  {
+    "id": "goal-kick-spread",
+    "topic": "restarts",
+    "prompt": "Our goalie has a goal kick. Where should our defenders go?",
+    "fields": [
+      { "alt": "Our goalie has the ball for a goal kick. Two blue defenders stand wide on each side of the goal area",
+        "players": [{"t":"us","x":16,"y":65,"l":"GK"},{"t":"ball","x":29,"y":66},{"t":"us","x":36,"y":22,"l":"LB"},{"t":"us","x":36,"y":108,"l":"RB"},{"t":"them","x":90,"y":45},{"t":"them","x":90,"y":85}] }
+    ],
+    "options": ["Spread wide to the sides, ready for a pass", "Stand right in front of the goalie", "Run to the other end"],
+    "answer": 0,
+    "explain": "Spreading wide gives the goalie safe, short passes to the side, away from the other team's attackers."
+  },
+  {
+    "id": "their-goal-kick",
+    "topic": "restarts",
+    "prompt": "The other team has a goal kick. What should our team do?",
+    "fields": [
+      { "alt": "Orange is taking a goal kick on the right. Blue players are spread out in their positions",
+        "players": [{"t":"them","x":184,"y":65},{"t":"ball","x":174,"y":66},{"t":"them","x":160,"y":25},{"t":"them","x":160,"y":105},{"t":"us","x":130,"y":30},{"t":"us","x":130,"y":100},{"t":"us","x":110,"y":65}] }
+    ],
+    "options": ["Get into our positions and guard players nearby", "All stand right in front of their goalie", "Take a break"],
+    "answer": 0,
+    "explain": "Get into your spots and be ready. If we're in good positions, we can win the ball right after the kick."
+  },
+  {
+    "id": "defend-corner",
+    "topic": "restarts",
+    "prompt": "The other team has a corner kick. Where should our players be?",
+    "fields": [
+      { "alt": "Orange is taking a corner kick near our goal at the bottom left. Blue players are in front of our goal",
+        "players": [{"t":"them","x":12,"y":118},{"t":"ball","x":20,"y":114},{"t":"us","x":22,"y":65,"l":"GK"},{"t":"us","x":36,"y":50},{"t":"us","x":36,"y":80},{"t":"them","x":50,"y":62},{"t":"us","x":60,"y":70}] }
+    ],
+    "options": ["In front of our goal, guarding a player or space", "All over in the corner with the kicker", "Up at midfield"],
+    "answer": 0,
+    "explain": "Protect the front of our goal. Each player guards someone or a space so the ball can't get to an open attacker."
+  },
+  {
+    "id": "attack-corner-balance",
+    "topic": "restarts",
+    "prompt": "We have a corner kick. Should every blue player go in front of their goal?",
+    "fields": [
+      { "alt": "Blue is taking a corner kick at the top right. Most blue players are near the goal, and two stay back near midfield",
+        "players": [{"t":"us","x":188,"y":12},{"t":"ball","x":180,"y":16},{"t":"us","x":170,"y":55},{"t":"us","x":160,"y":80},{"t":"them","x":180,"y":65},{"t":"us","x":100,"y":40},{"t":"us","x":100,"y":92},{"t":"them","x":130,"y":60}] }
+    ],
+    "options": ["No, keep a couple of players back in case they get the ball", "Yes, everybody goes into the box"],
+    "answer": 0,
+    "keepOrder": true,
+    "explain": "Keeping a couple of players back stops the other team from getting an easy breakaway if they clear the ball."
+  },
+  {
+    "id": "quick-free-kick",
+    "topic": "restarts",
+    "prompt": "We get a free kick and a teammate is wide open right away. What can we do?",
+    "fields": [
+      { "alt": "Blue has a free kick. A teammate is wide open while the orange players are still walking back",
+        "players": [{"t":"us","x":90,"y":65},{"t":"ball","x":98,"y":66},{"t":"us","x":140,"y":30},{"t":"them","x":120,"y":80},{"t":"them","x":130,"y":95}] }
+    ],
+    "options": ["Take it quickly and pass to the open teammate", "Wait for everyone to get lined up", "Pick up the ball with your hands"],
+    "answer": 0,
+    "explain": "If the ref has blown the whistle for the free kick and a teammate is open, a quick pass can catch the other team before they're ready."
+  },
+  {
+    "id": "throw-in-get-open",
+    "topic": "restarts",
+    "prompt": "You (Y) are close to the thrower and a defender is right on you. What should you do?",
+    "fields": [
+      { "alt": "Our thrower is at the top sideline. You are close by with a defender right next to you",
+        "players": [{"t":"us","x":100,"y":10},{"t":"ball","x":110,"y":9},{"t":"us","x":98,"y":36,"l":"Y"},{"t":"them","x":110,"y":44}],
+        "arrows": [[90,40,70,58]] }
+    ],
+    "options": ["Move away, then come back quickly to get open", "Stand still and wait", "Tell the thrower to wait forever"],
+    "answer": 0,
+    "explain": "Make a quick move away from the defender, then come back toward the ball. That little burst gets you open."
+  },
+  {
+    "id": "throw-down-the-line",
+    "topic": "restarts",
+    "prompt": "Which throw is usually the safest?",
+    "fields": [
+      { "alt": "Our thrower is at the top sideline. Spot A is forward along the sideline, spot B is back across in front of our goal, spot C is straight up in the air",
+        "players": [{"t":"us","x":100,"y":10},{"t":"ball","x":110,"y":9},{"t":"spot","x":130,"y":26,"l":"A"},{"t":"spot","x":30,"y":62,"l":"B"},{"t":"them","x":60,"y":50}] }
+    ],
+    "options": ["Forward along the sideline", "Back across in front of our goal", "Straight up in the air"],
+    "answer": 0,
+    "explain": "Throwing forward along the sideline keeps the ball moving toward their goal and far from ours. A throw across our own goal is risky."
+  },
+  {
+    "id": "after-throw-in",
+    "topic": "restarts",
+    "prompt": "You just took a throw-in. What should you do next?",
+    "fields": [
+      { "alt": "You just threw the ball in from the top sideline to a teammate. An arrow shows you stepping back onto the field",
+        "players": [{"t":"us","x":100,"y":10,"l":"Y"},{"t":"us","x":110,"y":40},{"t":"ball","x":118,"y":41},{"t":"them","x":125,"y":58}],
+        "arrows": [[100,22,92,46]] }
+    ],
+    "options": ["Step back onto the field and get open", "Stay off the field and watch", "Go sit on the bench"],
+    "answer": 0,
+    "explain": "After the throw, jump back into the game! Your teammate might need to pass it right back to you."
+  },
+  {
+    "id": "goal-kick-rb-open",
+    "topic": "restarts",
+    "prompt": "Our goalie is taking a goal kick. Where can the right back (RB) get open?",
+    "fields": [
+      { "alt": "Our goalie has the ball for a goal kick. Spot A is wide on the right (bottom) side, spot B is right behind the goalie, spot C is in the crowded middle",
+        "players": [{"t":"us","x":16,"y":65,"l":"GK"},{"t":"ball","x":29,"y":66},{"t":"them","x":60,"y":62},{"t":"them","x":55,"y":80},{"t":"spot","x":40,"y":110,"l":"A"},{"t":"spot","x":10,"y":90,"l":"B"},{"t":"spot","x":50,"y":48,"l":"C"}] }
+    ],
+    "options": ["Spot A, wide on the right side", "Spot B, right behind the goalie", "Spot C, in the middle"],
+    "answer": 0,
+    "explain": "Wide on your side is the safe place for a short goal kick. The middle has orange players, and you can't get a pass behind the goalie."
+  },
+  {
+    "id": "restart-reset",
+    "topic": "restarts",
+    "prompt": "The ball goes out of bounds and play stops. What's the first thing to do?",
+    "fields": [
+      { "alt": "The ball has gone out. Blue players are hurrying back into their positions",
+        "players": [{"t":"us","x":40,"y":30,"l":"LB"},{"t":"us","x":40,"y":100,"l":"RB"},{"t":"us","x":95,"y":25,"l":"LM"},{"t":"us","x":95,"y":105,"l":"RM"},{"t":"us","x":85,"y":65,"l":"CM"},{"t":"us","x":140,"y":62,"l":"ST"},{"t":"ball","x":98,"y":69}],
+        "arrows": [[150,90,140,72]] }
+    ],
+    "options": ["Get back into your spot quickly", "Chat with your friends", "Go get a drink without asking"],
+    "answer": 0,
+    "explain": "Every stop in play is a chance to get organized. Get into your spot fast so your team is ready for the restart."
+  },
+  {
+    "id": "call-for-it",
+    "topic": "awareness",
+    "prompt": "You (Y) are wide open. How can you let your teammate know?",
+    "fields": [
+      { "alt": "Your teammate has the ball. You are wide open near the top",
+        "players": [{"t":"us","x":70,"y":65},{"t":"ball","x":78,"y":66},{"t":"us","x":130,"y":28,"l":"Y"},{"t":"them","x":102,"y":62}] }
+    ],
+    "options": ["Call their name and point to where you want it", "Stay quiet so the defense won't hear", "Jump up and down far away"],
+    "answer": 0,
+    "explain": "Calling your teammate's name and pointing to where you want the ball helps them find you fast."
+  },
+  {
+    "id": "scan-often",
+    "topic": "awareness",
+    "prompt": "How often should you look around during a game?",
+    "fields": [
+      { "alt": "A blue team spread out on the field",
+        "players": [{"t":"us","x":40,"y":30,"l":"LB"},{"t":"us","x":40,"y":100,"l":"RB"},{"t":"us","x":95,"y":25,"l":"LM"},{"t":"us","x":95,"y":105,"l":"RM"},{"t":"us","x":85,"y":65,"l":"CM"},{"t":"us","x":140,"y":62,"l":"ST"},{"t":"ball","x":98,"y":69}] }
+    ],
+    "options": ["All the time, even when you don't have the ball", "Only when the ball comes to you", "Never, just watch the ball"],
+    "answer": 0,
+    "explain": "Great players look around all the time. The more you look, the more you know where the space, teammates and defenders are."
+  },
+  {
+    "id": "plan-before-ball",
+    "topic": "awareness",
+    "prompt": "Before the ball reaches you, you should already know...",
+    "fields": [
+      { "alt": "A pass is on its way to you. A teammate is open ahead",
+        "players": [{"t":"us","x":55,"y":65},{"t":"ball","x":80,"y":66},{"t":"us","x":115,"y":65,"l":"Y"},{"t":"us","x":160,"y":30},{"t":"them","x":140,"y":85}] }
+    ],
+    "options": ["Where your next pass or move will go", "What's for dinner", "Nothing yet, you'll figure it out later"],
+    "answer": 0,
+    "explain": "Have a plan before the ball arrives. Then you can play quickly, before a defender can close you down."
+  },
+  {
+    "id": "man-on",
+    "topic": "awareness",
+    "prompt": "Your teammate is getting the ball and doesn't see the defender behind them. What can you shout?",
+    "fields": [
+      { "alt": "A blue player is about to get a pass, with a defender sneaking up right behind them",
+        "players": [{"t":"us","x":60,"y":65},{"t":"ball","x":85,"y":66},{"t":"us","x":120,"y":65},{"t":"them","x":138,"y":65},{"t":"us","x":90,"y":105,"l":"Y"}] }
+    ],
+    "options": ["\"Man on!\"", "\"Shoot!\"", "Nothing at all"],
+    "answer": 0,
+    "explain": "\"Man on!\" warns your teammate that a defender is right behind them, so they can protect the ball or pass it right away."
+  },
+  {
+    "id": "time",
+    "topic": "awareness",
+    "prompt": "Your teammate has the ball and no defender is near them. What can you shout to help?",
+    "fields": [
+      { "alt": "A blue player has the ball with lots of space and no defender close",
+        "players": [{"t":"us","x":90,"y":65},{"t":"ball","x":98,"y":66},{"t":"them","x":150,"y":40},{"t":"them","x":150,"y":95},{"t":"us","x":60,"y":100,"l":"Y"}] }
+    ],
+    "options": ["\"Time!\" so they know they can take a touch", "\"Man on!\"", "\"Kick it out!\""],
+    "answer": 0,
+    "explain": "\"Time!\" tells your teammate they have space and don't have to rush. They can look up and make a good choice."
+  },
+  {
+    "id": "eyes-up-dribble",
+    "topic": "awareness",
+    "prompt": "When you dribble, where should your eyes be?",
+    "fields": [
+      { "alt": "A blue player dribbling, with teammates and open space ahead",
+        "players": [{"t":"us","x":80,"y":65},{"t":"ball","x":88,"y":66},{"t":"us","x":130,"y":25},{"t":"us","x":130,"y":105},{"t":"them","x":120,"y":65}] }
+    ],
+    "options": ["Look up often to see teammates and space", "Only on the ball, the whole time", "Closed"],
+    "answer": 0,
+    "explain": "Peek at the ball, then look up, then back to the ball. Looking up lets you see who is open and where to go."
+  },
+  {
+    "id": "find-the-space",
+    "topic": "awareness",
+    "prompt": "Look at the picture. Where is the biggest open space?",
+    "fields": [
+      { "alt": "Spot A is in a crowd of orange players, spot B is in a big empty area, spot C is by the crowded sideline",
+        "players": [{"t":"us","x":70,"y":65},{"t":"ball","x":78,"y":66},{"t":"them","x":110,"y":48},{"t":"them","x":120,"y":62},{"t":"them","x":108,"y":78},{"t":"spot","x":122,"y":34,"l":"A"},{"t":"spot","x":150,"y":100,"l":"B"},{"t":"spot","x":90,"y":12,"l":"C"},{"t":"them","x":102,"y":22},{"t":"them","x":80,"y":24}] }
+    ],
+    "options": ["Spot A", "Spot B", "Spot C"],
+    "answer": 1,
+    "keepOrder": true,
+    "explain": "Spot B is wide open with no defenders near. Always be looking for the empty spaces. That's where you want to be."
+  },
+  {
+    "id": "extra-players",
+    "topic": "awareness",
+    "prompt": "Blue has three players near the ball and orange has only one. What does that tell you?",
+    "fields": [
+      { "alt": "Three blue players and one orange player near the ball, with empty space on the bottom side",
+        "players": [{"t":"us","x":90,"y":40},{"t":"ball","x":98,"y":41},{"t":"us","x":110,"y":28},{"t":"us","x":78,"y":58},{"t":"them","x":108,"y":52},{"t":"us","x":60,"y":105,"l":"Y"}] }
+    ],
+    "options": ["We have enough there, so someone else should move to open space", "Everyone else should run over there too", "Nothing, just keep watching"],
+    "answer": 0,
+    "explain": "If we already have extra players near the ball, another one won't help. Find space away from the ball instead."
+  },
+  {
+    "id": "switch-call",
+    "topic": "awareness",
+    "prompt": "A teammate shouts \"Switch!\" What do they want?",
+    "fields": [
+      { "alt": "Blue has the ball on the crowded top side and a teammate is open on the bottom side",
+        "players": [{"t":"us","x":100,"y":25},{"t":"ball","x":108,"y":26},{"t":"them","x":120,"y":20},{"t":"them","x":116,"y":42},{"t":"us","x":110,"y":108,"l":"Y"}] }
+    ],
+    "options": ["Pass the ball to the other side of the field", "Swap shirts", "Change places with the goalie"],
+    "answer": 0,
+    "explain": "\"Switch!\" means move the ball to the other side of the field, where there's usually more space."
+  },
+  {
+    "id": "check-coverage",
+    "topic": "awareness",
+    "prompt": "Play has stopped. What should you check before it starts again?",
+    "fields": [
+      { "alt": "A blue team with every area of the field covered",
+        "players": [{"t":"us","x":40,"y":30,"l":"LB"},{"t":"us","x":40,"y":100,"l":"RB"},{"t":"us","x":95,"y":25,"l":"LM"},{"t":"us","x":95,"y":105,"l":"RM"},{"t":"us","x":85,"y":65,"l":"CM"},{"t":"us","x":140,"y":62,"l":"ST"},{"t":"ball","x":98,"y":69}] }
+    ],
+    "options": ["That every area of the field has a teammate", "What color your shoelaces are", "Where the parents are standing"],
+    "answer": 0,
+    "explain": "Look around and make sure every area is covered. If you see a big empty space, tell a teammate or fill it yourself!"
+  }
+]
+</script>
+
+<script>
+{
+  const META = JSON.parse(document.getElementById('quiz-meta').textContent);
+  const ALL = JSON.parse(document.getElementById('quiz-data').textContent);
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let uid = 0;
+
+  function field(f) {
+    const m = 'arr' + (uid++);
+    let s = '<svg class="field" viewBox="0 0 200 130" role="img" aria-label="' + esc(f.alt || 'Soccer field') + '">';
+    s += '<defs><marker id="' + m + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linecap="round"/></marker></defs>';
+    s += '<rect x="1" y="1" width="198" height="128" rx="5" fill="var(--pitch)" stroke="var(--pitchline)" stroke-width="1.2"/>';
+    s += '<g fill="none" stroke="var(--pitchline)" stroke-width="1"><line x1="100" y1="2" x2="100" y2="128"/><circle cx="100" cy="65" r="16"/><rect x="1" y="40" width="18" height="50"/><rect x="181" y="40" width="18" height="50"/></g>';
+    (f.arrows || []).forEach(a => {
+      s += '<line x1="' + a[0] + '" y1="' + a[1] + '" x2="' + a[2] + '" y2="' + a[3] + '" stroke="var(--ink)" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#' + m + ')"/>';
+    });
+    (f.players || []).forEach(p => {
+      const x = +p.x, y = +p.y, l = p.l ? esc(p.l) : '';
+      if (p.t === 'ball') { s += '<circle cx="' + x + '" cy="' + y + '" r="3.6" fill="#fff" stroke="var(--ball-stroke)" stroke-width="1.3"/>'; return; }
+      if (p.t === 'spot') {
+        s += '<circle cx="' + x + '" cy="' + y + '" r="8.5" fill="var(--spot-bg)" stroke="var(--spot)" stroke-width="1.4" stroke-dasharray="3 2"/>';
+        s += '<text x="' + x + '" y="' + (y + 3.8) + '" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--spot)">' + l + '</text>';
+        return;
+      }
+      const us = p.t === 'us', r = l ? (l.length > 1 ? 10 : 8) : 6;
+      s += '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + (us ? 'var(--us)' : 'var(--them)') + '"/>';
+      if (l) s += '<text x="' + x + '" y="' + (y + 3.6) + '" text-anchor="middle" font-size="' + (l.length > 1 ? 8.5 : 10) + '" font-weight="700" fill="#fff">' + l + '</text>';
+    });
+    return s + '</svg>';
+  }
+
+  function pics(fields) {
+    const two = fields.length > 1;
+    return '<div class="pics' + (two ? ' two' : '') + '">' + fields.map(f =>
+      '<div>' + (f.label ? '<div class="cap">' + esc(f.label) + '</div>' : '') + field(f) + '</div>').join('') + '</div>';
+  }
+
+  const topicName = id => (META.topics.find(t => t.id === id) || { name: id }).name;
+  const chosen = new Set(META.topics.map(t => t.id));
+
+  function renderChips() {
+    $('chips').innerHTML = META.topics.map(t => {
+      const n = ALL.filter(q => q.topic === t.id).length;
+      if (!n) return '';
+      return '<button class="chip" data-t="' + esc(t.id) + '" aria-pressed="' + chosen.has(t.id) + '">' + esc(t.name) + ' (' + n + ')</button>';
+    }).join('');
+    const n = ALL.filter(q => chosen.has(q.topic)).length;
+    $('count').textContent = !n ? 'Pick at least one topic'
+      : n > PER ? PER + ' random questions from ' + n : n + ' questions';
+  }
+
+  const PER = META.questionsPerRound || 10;
+  const shuffle = a => { a = a.slice(); for (let k = a.length - 1; k > 0; k--) { const r = Math.floor(Math.random() * (k + 1)); [a[k], a[r]] = [a[r], a[k]]; } return a; };
+  let Q = [], i = 0, score = 0, answered = false, order = [];
+  const showOnly = id => ['start', 'play', 'end'].forEach(s => $(s).classList.toggle('hidden', s !== id));
+
+  function start() {
+    const pool = ALL.filter(q => chosen.has(q.topic));
+    if (!pool.length) { showOnly('start'); renderChips(); return; }
+    Q = shuffle(pool).slice(0, PER);
+    i = 0; score = 0; showOnly('play'); show();
+  }
+
+  function show() {
+    const q = Q[i]; answered = false;
+    $('step').textContent = 'Question ' + (i + 1) + ' of ' + Q.length;
+    $('topic').textContent = topicName(q.topic);
+    $('score').textContent = 'Score: ' + score;
+    $('bar').style.width = Math.round((i + 1) / Q.length * 100) + '%';
+    $('prompt').textContent = q.prompt;
+    $('pics').outerHTML = '<div id="pics">' + pics(q.fields) + '</div>';
+    const idx = q.options.map((_, k) => k);
+    order = q.keepOrder ? idx : shuffle(idx);
+    $('opts').innerHTML = order.map(k => '<button class="opt" data-k="' + k + '">' + esc(q.options[k]) + '</button>').join('');
+    $('fb').innerHTML = '';
+    $('next').classList.add('hidden');
+    $('next').textContent = i === Q.length - 1 ? 'See my score' : 'Next question';
+  }
+
+  function finish() {
+    showOnly('end');
+    $('final').textContent = score + ' / ' + Q.length;
+    const pct = score / Q.length;
+    $('msg').textContent = pct === 1 ? 'Perfect score. You know your space and your position!'
+      : pct >= 0.7 ? 'Great job! You are a spacing star.'
+      : 'Good effort! Remember: spread out, go wide, make triangles, and stay in your own area.';
+    $('endpic').innerHTML = pics([{ alt: 'A well spaced blue team, each player in position', players: [
+      {t:'us',x:40,y:30,l:'LB'},{t:'us',x:40,y:100,l:'RB'},{t:'us',x:95,y:25,l:'LM'},{t:'us',x:95,y:105,l:'RM'},{t:'us',x:85,y:65,l:'CM'},{t:'us',x:140,y:62,l:'ST'},{t:'ball',x:98,y:69}] }]);
+  }
+
+  $('chips').addEventListener('click', e => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    const t = b.dataset.t; chosen.has(t) ? chosen.delete(t) : chosen.add(t);
+    renderChips();
+  });
+  $('opts').addEventListener('click', e => {
+    const b = e.target.closest('.opt'); if (!b || answered) return;
+    answered = true;
+    const k = +b.dataset.k, q = Q[i], ok = k === q.answer;
+    if (ok) score++;
+    $('score').textContent = 'Score: ' + score;
+    document.querySelectorAll('.opt').forEach(x => {
+      const n = +x.dataset.k;
+      if (n === q.answer) { x.classList.add('right'); x.textContent = '✓ ' + q.options[n]; }
+      else if (n === k) x.classList.add('wrong');
+    });
+    $('fb').innerHTML = '<div class="fb ' + (ok ? 'ok' : 'no') + '"><strong>' + (ok ? 'Nice, that\'s right! ' : 'Good try! ') + '</strong>' + esc(q.explain) + '</div>';
+    $('next').classList.remove('hidden');
+    $('next').focus();
+  });
+  $('next').addEventListener('click', () => { if (!answered) return; i < Q.length - 1 ? (i++, show(), $('prompt').scrollIntoView({block:'nearest'})) : finish(); });
+  $('go').addEventListener('click', start);
+  $('again').addEventListener('click', start);
+  $('home').addEventListener('click', () => { showOnly('start'); renderChips(); });
+
+  $('start-sub').textContent = 'Picture questions about spreading out and playing your position. Each round picks ' + PER + ' at random from the topics you choose, so every game is a little different.';
+  renderChips();
+
+  let deferred = null;
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; $('install-row').classList.remove('hidden'); });
+  $('install').addEventListener('click', async () => {
+    if (!deferred) return;
+    deferred.prompt();
+    try { await deferred.userChoice; } catch (err) {}
+    deferred = null; $('install-row').classList.add('hidden');
+  });
+  window.addEventListener('appinstalled', () => $('install-row').classList.add('hidden'));
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  if (!standalone && /iphone|ipad|ipod/i.test(navigator.userAgent)) $('ios-hint').classList.remove('hidden');
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+  }
+}
+</script>
+</body>
+</html>
