@@ -1,6 +1,6 @@
 // Service worker: makes the quiz work offline once it has been opened.
 // Bump CACHE_VERSION whenever any file changes, so installed copies update.
-const CACHE_VERSION = 'spacing-quiz-v1.3.0';
+const CACHE_VERSION = 'spacing-quiz-v2.0.0';
 const FILES = [
   './',
   './index.html',
